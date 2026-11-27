@@ -47,6 +47,7 @@ script/gen-test-qr.sh 192.168.1.10 8080
 - [doc/burp-plugin.md](doc/burp-plugin.md) — Burp 插件组件与行为
 - [doc/build-run.md](doc/build-run.md) — 构建与运行
 - [doc/known-limitations.md](doc/known-limitations.md) — 已知限制
+- [doc/iphone-test-device.md](doc/iphone-test-device.md) — iPhone 7 越狱测试机环境（SSH / USB 工具链 / 已修复项）
 
 ## 版本与发布
 
