@@ -17,6 +17,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
     override func startTunnel(options: [String: NSObject]?,
                               completionHandler: @escaping (Error?) -> Void) {
         VpnSharedState.writeState("preparing", upstream: nil)
+        VpnSharedState.selfTest()
 
         // 上游来源：options（Runner startVPNTunnel 传入）→ protocol.serverAddress → App Group 待定值
         let upstreamStr = (options?["upstream"] as? String)

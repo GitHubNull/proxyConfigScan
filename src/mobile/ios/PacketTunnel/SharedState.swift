@@ -103,4 +103,15 @@ enum VpnSharedState {
             updatedAt: d?.object(forKey: Key.updatedAt) as? TimeInterval ?? 0
         )
     }
+
+    /// 共享区写读自检：侧载/TrollStore 环境下曾见 plist 永不落盘（写静默失败）
+    static func selfTest() {
+        guard let d = defaults() else {
+            ProbeLog.log("shared: defaults()=nil suite=\(suiteName)")
+            return
+        }
+        d.set("ping", forKey: "vpn.selftest")
+        let v = d.string(forKey: "vpn.selftest") ?? "nil"
+        ProbeLog.log("shared: selftest readback=\(v) suite=\(suiteName)")
+    }
 }
