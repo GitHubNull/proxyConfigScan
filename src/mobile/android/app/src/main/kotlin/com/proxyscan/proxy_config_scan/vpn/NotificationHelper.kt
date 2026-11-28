@@ -29,7 +29,7 @@ object NotificationHelper {
     fun build(context: Context, content: String): Notification {
         ensureChannel(context)
         val builder = Notification.Builder(context, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_notify)
             .setContentTitle("抓包代理配置")
             .setContentText(content)
             .setOngoing(true)
