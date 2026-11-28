@@ -27,6 +27,8 @@ final class VpnChannelHandler: NSObject {
     private var lastPushedError: String?
     private var manager: NETunnelProviderManager?
     private var tick = 0
+    /// 共享区 error 落盘后无法清除（TrollStore 下跨进程写不可靠），清除只在 Runner 侧生效
+    private var clearedError = false
 
     func register(with messenger: FlutterBinaryMessenger) {
         let methods = FlutterMethodChannel(name: Self.methodChannel, binaryMessenger: messenger)
@@ -89,6 +91,7 @@ final class VpnChannelHandler: NSObject {
 
     /// 生命周期 = NEVPNStatus 映射；error 仅在隧道仍连接（扩展引擎失败但没断开）时透传
     private func lifecycle(_ snap: VpnSharedState.Snapshot) -> String {
+        if clearedError, snap.state == "error" { return "idle" }
         switch manager?.connection.status {
         case .connected:
             return snap.state == "error" ? "error" : "running"
@@ -124,8 +127,9 @@ final class VpnChannelHandler: NSObject {
             return
         }
         let upstream = "\(host):\(port)"
+        clearedError = false
         VpnSharedState.setPendingUpstream(upstream)
-        runnerLog("start 请求 upstream=\(upstream)")
+        runnerLog("start 请求 upstream=\(upstream) shared=\(VpnSharedState.diag)")
 
         NETunnelProviderManager.loadAllFromPreferences { [weak self] managers, error in
             guard let self else { return }
@@ -198,7 +202,8 @@ final class VpnChannelHandler: NSObject {
     }
 
     private func clearError(result: @escaping FlutterResult) {
-        VpnSharedState.writeState("idle", upstream: nil)
+        // 共享区在 TrollStore 下写不落盘，清除只在 Runner 侧生效（lifecycle 尊重该标记）
+        clearedError = true
         result(nil)
     }
 
@@ -233,6 +238,10 @@ final class VpnChannelHandler: NSObject {
             self.tick += 1
             if self.tick % 5 == 0 { self.refreshManager() }
             let snap = VpnSharedState.snapshot()
+            if self.tick % 10 == 0 {
+                let age = Int(Date().timeIntervalSince1970 - snap.updatedAt)
+                self.runnerLog("stats age=\(age)s tx=\(snap.txBytes) rx=\(snap.rxBytes) active=\(snap.activeConnections) dns=\(snap.dnsQueries) dropped=\(snap.udpDropped) shared=\(snap.state)")
+            }
             let state = self.lifecycle(snap)
 
             if state != self.lastPushedState {

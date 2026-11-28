@@ -2,6 +2,10 @@ import Foundation
 
 /// extension 与 container（Runner）经 App Group 共享 VPN 状态/统计。
 /// 帧格式与 Android EventChannel 1s 帧对齐（doc/vpn-forwarding-design.md §3/§10）。
+///
+/// TrollStore/侧载签名下 UserDefaults(suiteName:) 跨进程写不落盘（cfprefsd 拒服务：
+/// 实测 group plist mtime 冻结而 appex 持续写，Runner 永远读旧值）。共享区改为
+/// 直读直写 App Group 容器内的二进制 plist 文件，绕开 cfprefsd。
 enum VpnSharedState {
     /// 侧载签名（AltStore/AltServer）会把 App Group 重写成 team 后缀变体；硬编码原名
     /// 会拿到 nil defaults 双端静默失联。embedded.mobileprovision 的 Entitlements
@@ -25,52 +29,78 @@ enum VpnSharedState {
         return first
     }()
 
-    // 键名
-    private enum Key {
-        static let state = "vpn.state"           // idle/preparing/running/stopping/error
-        static let upstream = "vpn.upstream"     // host:port
-        static let errorCode = "vpn.errorCode"
-        static let errorMessage = "vpn.errorMessage"
-        static let txBytes = "vpn.txBytes"
-        static let rxBytes = "vpn.rxBytes"
-        static let activeConnections = "vpn.activeConnections"
-        static let dnsQueries = "vpn.dnsQueries"
-        static let udpDropped = "vpn.udpDropped"
-        static let updatedAt = "vpn.updatedAt"   // 扩展心跳，container 据此判断扩展存活
+    static let containerURL: URL? =
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: suiteName)
+
+    /// appex → Runner：状态/统计。appex 独占写，Runner 只读。
+    private static var stateFileURL: URL? { containerURL?.appendingPathComponent("vpn-state.plist") }
+    /// Runner → appex：单向下发指令（pendingUpstream）。Runner 独占写，appex 只读。
+    private static var cmdFileURL: URL? { containerURL?.appendingPathComponent("vpn-cmd.plist") }
+
+    /// 诊断串（两端落盘日志用）
+    static var diag: String {
+        "container=\(containerURL?.path ?? "nil") suite=\(suiteName)"
     }
 
-    private static func defaults() -> UserDefaults? {
-        UserDefaults(suiteName: suiteName)
+    private static let ioLock = NSLock()
+
+    private static func loadDict(_ url: URL?) -> [String: Any] {
+        guard let url, let data = try? Data(contentsOf: url),
+              let raw = try? PropertyListSerialization.propertyList(from: data, format: nil),
+              let dict = raw as? [String: Any] else { return [:] }
+        return dict
     }
 
-    /// Runner 启停前写入上游；extension startTunnel 读取。
+    @discardableResult
+    private static func saveDict(_ dict: [String: Any], to url: URL?) -> Bool {
+        guard let url,
+              let data = try? PropertyListSerialization.data(
+                  fromPropertyList: dict, format: .binary, options: 0) else { return false }
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    // MARK: - Runner → appex
+
     static func setPendingUpstream(_ upstream: String) {
-        defaults()?.set(upstream, forKey: "vpn.pendingUpstream")
+        ioLock.lock(); defer { ioLock.unlock() }
+        var d = loadDict(cmdFileURL)
+        d["pendingUpstream"] = upstream
+        saveDict(d, to: cmdFileURL)
     }
 
     static func pendingUpstream() -> String? {
-        defaults()?.string(forKey: "vpn.pendingUpstream")
+        ioLock.lock(); defer { ioLock.unlock() }
+        return loadDict(cmdFileURL)["pendingUpstream"] as? String
     }
 
-    // MARK: - 状态写入（extension 侧）
+    // MARK: - 状态写入（extension 侧；读-改-写合并两类键）
 
     static func writeState(_ state: String, upstream: String?, errorCode: String? = nil, errorMessage: String? = nil) {
-        guard let d = defaults() else { return }
-        d.set(state, forKey: Key.state)
-        d.set(upstream, forKey: Key.upstream)
-        d.set(errorCode, forKey: Key.errorCode)
-        d.set(errorMessage, forKey: Key.errorMessage)
-        d.set(Date().timeIntervalSince1970, forKey: Key.updatedAt)
+        ioLock.lock(); defer { ioLock.unlock() }
+        var d = loadDict(stateFileURL)
+        d["state"] = state
+        d["upstream"] = upstream
+        d["errorCode"] = errorCode
+        d["errorMessage"] = errorMessage
+        d["updatedAt"] = Date().timeIntervalSince1970
+        saveDict(d, to: stateFileURL)
     }
 
     static func writeStats(tx: Int64, rx: Int64, active: Int, dns: Int64, udpDropped: Int64) {
-        guard let d = defaults() else { return }
-        d.set(tx, forKey: Key.txBytes)
-        d.set(rx, forKey: Key.rxBytes)
-        d.set(active, forKey: Key.activeConnections)
-        d.set(dns, forKey: Key.dnsQueries)
-        d.set(udpDropped, forKey: Key.udpDropped)
-        d.set(Date().timeIntervalSince1970, forKey: Key.updatedAt)
+        ioLock.lock(); defer { ioLock.unlock() }
+        var d = loadDict(stateFileURL)
+        d["txBytes"] = tx
+        d["rxBytes"] = rx
+        d["activeConnections"] = active
+        d["dnsQueries"] = dns
+        d["udpDropped"] = udpDropped
+        d["updatedAt"] = Date().timeIntervalSince1970
+        saveDict(d, to: stateFileURL)
     }
 
     // MARK: - 读取（Runner 侧轮询）
@@ -89,26 +119,31 @@ enum VpnSharedState {
     }
 
     static func snapshot() -> Snapshot {
-        let d = defaults()
+        ioLock.lock(); defer { ioLock.unlock() }
+        let d = loadDict(stateFileURL)
         return Snapshot(
-            state: d?.string(forKey: Key.state) ?? "idle",
-            upstream: d?.string(forKey: Key.upstream),
-            errorCode: d?.string(forKey: Key.errorCode),
-            errorMessage: d?.string(forKey: Key.errorMessage),
-            txBytes: d?.object(forKey: Key.txBytes) as? Int64 ?? 0,
-            rxBytes: d?.object(forKey: Key.rxBytes) as? Int64 ?? 0,
-            activeConnections: d?.object(forKey: Key.activeConnections) as? Int ?? 0,
-            dnsQueries: d?.object(forKey: Key.dnsQueries) as? Int64 ?? 0,
-            udpDropped: d?.object(forKey: Key.udpDropped) as? Int64 ?? 0,
-            updatedAt: d?.object(forKey: Key.updatedAt) as? TimeInterval ?? 0
+            state: d["state"] as? String ?? "idle",
+            upstream: d["upstream"] as? String,
+            errorCode: d["errorCode"] as? String,
+            errorMessage: d["errorMessage"] as? String,
+            txBytes: (d["txBytes"] as? NSNumber)?.int64Value ?? 0,
+            rxBytes: (d["rxBytes"] as? NSNumber)?.int64Value ?? 0,
+            activeConnections: (d["activeConnections"] as? NSNumber)?.intValue ?? 0,
+            dnsQueries: (d["dnsQueries"] as? NSNumber)?.int64Value ?? 0,
+            udpDropped: (d["udpDropped"] as? NSNumber)?.int64Value ?? 0,
+            updatedAt: (d["updatedAt"] as? NSNumber)?.doubleValue ?? 0
         )
     }
 
-    /// 共享区写读自检：侧载/TrollStore 环境下曾见 plist 永不落盘（写静默失败）。
-    /// 本文件被 Runner/PacketTunnel 双 target 编译，返回字符串由调用方记录。
+    /// 共享区落盘自检：写→读回→返回诊断串。本文件被 Runner/PacketTunnel 双 target
+    /// 编译，返回值由调用方记录。
     static func selfTest() -> String {
-        guard let d = defaults() else { return "defaults=nil" }
-        d.set("ping", forKey: "vpn.selftest")
-        return d.string(forKey: "vpn.selftest") ?? "nil"
+        ioLock.lock(); defer { ioLock.unlock() }
+        guard stateFileURL != nil else { return "stateURL=nil \(diag)" }
+        var d = loadDict(stateFileURL)
+        d["selftest"] = "ping"
+        let ok = saveDict(d, to: stateFileURL)
+        let back = loadDict(stateFileURL)["selftest"] as? String ?? "nil"
+        return "write=\(ok) readback=\(back) \(diag)"
     }
 }
