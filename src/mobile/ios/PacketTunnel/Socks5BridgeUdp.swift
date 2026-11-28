@@ -5,35 +5,41 @@ import Foundation
 extension Socks5Bridge {
     
         func handleUdpAssociate(_ clientFd: Int32, target: (host: String, port: Int, raw: [UInt8])) {
-            // 开 UDP 口收客户端 datagram
-            let udp = socket(AF_INET, SOCK_DGRAM, 0)
+            // relay 绑 [::1]：provider 进程内向 v4-mapped/127.0.0.1 的 UDP 发送会被内核拒（EADDRNOTAVAIL）
+            let udp = socket(AF_INET6, SOCK_DGRAM, 0)
             guard udp >= 0 else {
                 _ = writeAll(clientFd, [0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0]); return
             }
-            var bound = sockaddr_in()
-            bound.sin_family = sa_family_t(AF_INET)
-            bound.sin_port = 0
-            bound.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+            var v6only: Int32 = 1
+            setsockopt(udp, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, socklen_t(MemoryLayout<Int32>.size))
+            var bound = sockaddr_in6()
+            bound.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            bound.sin6_family = sa_family_t(AF_INET6)
+            bound.sin6_port = 0
+            withUnsafeMutableBytes(of: &bound.sin6_addr) { raw in
+                raw.bindMemory(to: UInt8.self)[15] = 1
+            }
             let bindOk = withUnsafePointer(to: &bound) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                    bind(udp, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                    bind(udp, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
                 }
             }
             guard bindOk == 0 else { close(udp); ProbeLog.log("udp: relay bind 失败 errno=\(errno)"); return }
-            var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+            var addrLen = socklen_t(MemoryLayout<sockaddr_in6>.size)
             _ = withUnsafeMutablePointer(to: &bound) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                     getsockname(udp, $0, &addrLen)
                 }
             }
-            let relayPort = Int(in_port_t(bigEndian: bound.sin_port))
+            let relayPort = Int(in_port_t(bigEndian: bound.sin6_port))
     
-            // 应答 BND.ADDR=127.0.0.1 BND.PORT
-            var reply: [UInt8] = [0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1]
+            // 应答 BND.ADDR=::1 BND.PORT（ATYP=IPv6）
+            var reply: [UInt8] = [0x05, 0x00, 0x00, 0x04]
+            reply += [UInt8](repeating: 0, count: 15) + [1]
             reply.append(UInt8(relayPort >> 8)); reply.append(UInt8(relayPort & 0xFF))
             guard writeAll(clientFd, reply) else { close(udp); return }
             udpFd = udp
-            ProbeLog.log("udp: relay 已绑定 127.0.0.1:\(relayPort)")
+            ProbeLog.log("udp: relay 已绑定 [::1]:\(relayPort)")
     
             // UDP 转发循环（超时轮询以便 stop 退出）
             var buf = [UInt8](repeating: 0, count: 65535)
