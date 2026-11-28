@@ -155,6 +155,11 @@ idle ──start──> preparing ──授权通过──> running ──stop�
 1. **本地桥位置**：CONNECT 桥（SOCKS5 no-auth + CONNECT 子集 + 字节计数/半关闭）以 Swift
    重写在 **PacketTunnel extension 进程内**，监听 `127.0.0.1:10808`；hev 配置指向它。
    Swift 桥遵守 §4 CONNECT 转发条款（与 Kotlin 版逐条对齐）。
+   **线程模型**：accept/单连接/单向泵全部用专用 Thread，不得用 GCD 全局队列跑长驻阻塞任务
+   （全局池上限 64，页面并发下被连接泵+长驻 UDP associate 占满会饿死 accept/握手：实测 hev
+   20 个 TCP 会话仅 11 个得到桥响应、其余卡死在 SOCKS5 响应，页面只出首资源）；UDP associate
+   各占一条专用 Thread 且并发上限 64（hev 按流新建 associate 且不主动关控制连接）；仅 DNS
+   转发短任务走全局池（并发上限 24）。
 2. **UDP/DNS 协议不同**：hev 走标准 **SOCKS5 UDP ASSOCIATE**（RFC 1928），不是 badvpn udpgw。
    **iOS DNS 覆盖**：NEDNSSettings 必须显式下发 223.5.5.5（进隧道）——不设时 iOS 丢弃 Wi-Fi
    resolver（实测 resolver #1 无 nameserver、全设备解析 EAI_NONAME）；系统全局 DNS 不可编程

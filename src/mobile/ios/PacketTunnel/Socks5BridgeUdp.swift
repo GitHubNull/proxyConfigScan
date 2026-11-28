@@ -9,6 +9,19 @@ private let dnsInFlight = DispatchSemaphore(value: 24)
 extension Socks5Bridge {
     
         func handleUdpAssociate(_ clientFd: Int32, target: (host: String, port: Int, raw: [UInt8])) {
+            // hev 按流新建 associate 且不主动关控制连接；上限防长跑累积（DNS 重试可恢复）
+            udpAssocLock.lock()
+            let overCap = udpAssocActive >= 64
+            if !overCap { udpAssocActive += 1 }
+            udpAssocLock.unlock()
+            guard !overCap else {
+                ProbeLog.log("udp: associate 达上限 64，拒绝新建")
+                _ = writeAll(clientFd, [0x05, 0x01, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                return
+            }
+            defer {
+                udpAssocLock.lock(); udpAssocActive -= 1; udpAssocLock.unlock()
+            }
             // relay 绑 [::1]：provider 进程内向 v4-mapped/127.0.0.1 的 UDP 发送会被内核拒（EADDRNOTAVAIL）
             let udp = socket(AF_INET6, SOCK_DGRAM, 0)
             guard udp >= 0 else {

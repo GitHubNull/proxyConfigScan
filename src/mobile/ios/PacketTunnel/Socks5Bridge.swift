@@ -38,8 +38,9 @@ final class Socks5Bridge {
     private var listenFd6: Int32 = -1
     var udpFd: Int32 = -1
     var running = false
-    private let queue = DispatchQueue(label: "proxyscan.socks5.accept", qos: .utility)
-    private let queue6 = DispatchQueue(label: "proxyscan.socks5.accept6", qos: .utility)
+    /// 在活 UDP associate 数（hev 不为 DNS 流主动关控制连接，长驻；超上限拒绝新 associate）
+    var udpAssocActive = 0
+    let udpAssocLock = NSLock()
 
     init(upstream: (String, Int), onSuccess: @escaping () -> Void, onFailure: @escaping (String) -> Void) {
         self.upstream = upstream
@@ -78,7 +79,9 @@ final class Socks5Bridge {
 
         listenFd = fd
         running = true
-        queue.async { self.acceptLoop(fd) }
+        // 长驻阻塞循环一律用专用 Thread：GCD 全局池上限 64，页面并发下被长驻任务占满会饿死
+        // accept/握手（实测 hev 20 会话仅 11 个得到桥响应、其余卡在 SOCKS5 响应）。
+        Thread.detachNewThread { [weak self] in self?.acceptLoop(fd) }
         ProbeLog.log("bridge: 监听 127.0.0.1:\(ProxyScanPorts.socks5) fd=\(fd)")
 
         // 探针 v6：同端口 [::1] 监听（验证 appex 内真 v6 回环；hev 若连 ::1 也复用此面）
@@ -101,7 +104,7 @@ final class Socks5Bridge {
             }
             if bind6 == 0, listen(fd6, 128) == 0 {
                 listenFd6 = fd6
-                queue6.async { self.acceptLoop(fd6) }
+                Thread.detachNewThread { [weak self] in self?.acceptLoop(fd6) }
                 ProbeLog.log("bridge: 监听 [::1]:\(ProxyScanPorts.socks5) fd=\(fd6)")
             } else {
                 ProbeLog.log("bridge: [::1]:\(ProxyScanPorts.socks5) bind/listen 失败 errno=\(errno)")
@@ -134,7 +137,7 @@ final class Socks5Bridge {
             if client < 0 { continue }
             os_log(.default, "[ProxyScan] 桥: accept 新客户端 fd=%d", client)
             ProbeLog.log("bridge: accept fd=\(client)")
-            DispatchQueue.global(qos: .utility).async { self.handleConnection(client) }
+            Thread.detachNewThread { [weak self] in self?.handleConnection(client) }
         }
     }
 
@@ -297,7 +300,7 @@ final class Socks5Bridge {
         ProbeLog.log("bridge: CONNECT \(target.host):\(target.port) 隧道建立")
         successHandler()
 
-        relayBidirectional(clientFd: clientFd, upstreamFd: upstreamFd)
+        relayBidirectional(clientFd: clientFd, upstreamFd: upstreamFd, label: "\(target.host):\(target.port)")
     }
 
     /// 读取 CONNECT 响应直到 \r\n\r\n；返回 (状态码, 头后残余字节)
@@ -335,35 +338,43 @@ final class Socks5Bridge {
 
     // MARK: - 双向 relay（半关闭传播 + RST 静默关双 + 字节计数，§4）
 
-    private func relayBidirectional(clientFd: Int32, upstreamFd: Int32) {
+    private func relayBidirectional(clientFd: Int32, upstreamFd: Int32, label: String) {
         let group = DispatchGroup()
         group.enter()
-        DispatchQueue.global(qos: .utility).async {
-            self.pump(src: upstreamFd, dst: clientFd, countTx: false)
+        Thread.detachNewThread { [weak self] in
+            self?.pump(src: upstreamFd, dst: clientFd, countTx: false, label: label)
             group.leave()
         }
-        // 主线程方向：client → upstream，之后关 upstream 写口
-        pump(src: clientFd, dst: upstreamFd, countTx: true)
+        // 当前（每连接专用）线程方向：client → upstream，之后关 upstream 写口
+        pump(src: clientFd, dst: upstreamFd, countTx: true, label: label)
         group.wait()
         shutdown(clientFd, SHUT_RDWR); close(clientFd)
         shutdown(upstreamFd, SHUT_RDWR); close(upstreamFd)
     }
 
     /// 单向泵：src read → dst write；EOF → shutdown(dst, WR)；RST/错误 → 对向也关（由上层收尾）
-    private func pump(src: Int32, dst: Int32, countTx: Bool) {
+    private func pump(src: Int32, dst: Int32, countTx: Bool, label: String) {
         var buf = [UInt8](repeating: 0, count: 16384)
+        var total = 0
+        let dir = countTx ? "c→u" : "u→c"
         while true {
             let n = read(src, &buf, buf.count)
             if n == 0 {
+                ProbeLog.log("bridge: relay eof \(label) \(dir) bytes=\(total)")
                 shutdown(dst, SHUT_WR) // 半关闭传播
                 return
             }
             if n < 0 {
                 if errno == EINTR { continue }
+                ProbeLog.log("bridge: relay err \(label) \(dir) bytes=\(total) errno=\(errno)")
                 return // RST 或错误：静默退出，双向关闭由 relay 收尾
             }
+            total += n
             if countTx { stats.addTx(n) } else { stats.addRx(n) }
-            if !writeAll(dst, Array(buf[0..<n])) { return }
+            if !writeAll(dst, Array(buf[0..<n])) {
+                ProbeLog.log("bridge: relay 写失败 \(label) \(dir) bytes=\(total) errno=\(errno)")
+                return
+            }
         }
     }
 
@@ -398,7 +409,7 @@ final class Socks5Bridge {
         }
         guard writeAll(clientFd, [0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0]) else { close(fd); return false }
         successHandler()
-        relayBidirectional(clientFd: clientFd, upstreamFd: fd)
+        relayBidirectional(clientFd: clientFd, upstreamFd: fd, label: "\(target.host):\(target.port)")
         return true
     }
 
