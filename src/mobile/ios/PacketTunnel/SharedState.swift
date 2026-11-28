@@ -104,14 +104,11 @@ enum VpnSharedState {
         )
     }
 
-    /// 共享区写读自检：侧载/TrollStore 环境下曾见 plist 永不落盘（写静默失败）
-    static func selfTest() {
-        guard let d = defaults() else {
-            ProbeLog.log("shared: defaults()=nil suite=\(suiteName)")
-            return
-        }
+    /// 共享区写读自检：侧载/TrollStore 环境下曾见 plist 永不落盘（写静默失败）。
+    /// 本文件被 Runner/PacketTunnel 双 target 编译，返回字符串由调用方记录。
+    static func selfTest() -> String {
+        guard let d = defaults() else { return "defaults=nil" }
         d.set("ping", forKey: "vpn.selftest")
-        let v = d.string(forKey: "vpn.selftest") ?? "nil"
-        ProbeLog.log("shared: selftest readback=\(v) suite=\(suiteName)")
+        return d.string(forKey: "vpn.selftest") ?? "nil"
     }
 }

@@ -108,6 +108,13 @@ final class VpnChannelHandler: NSObject {
         snap.upstream ?? (manager?.protocolConfiguration as? NETunnelProviderProtocol)?.serverAddress
     }
 
+    /// 显式 [String: Any] 构造，避免 Optional ?? NSNull() 在字典字面量里的推断歧义
+    private func statePayload(_ snap: VpnSharedState.Snapshot) -> [String: Any] {
+        var m: [String: Any] = ["state": lifecycle(snap)]
+        m["upstream"] = currentUpstream(snap) ?? NSNull()
+        return m
+    }
+
     // MARK: - start/stop
 
     private func start(call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -156,7 +163,7 @@ final class VpnChannelHandler: NSObject {
                         result(FlutterError(code: snap.errorCode ?? "INTERNAL",
                                             message: snap.errorMessage ?? "未知错误", details: nil))
                     } else {
-                        result(["state": state, "upstream": self.currentUpstream(snap) ?? NSNull()] as [String: Any])
+                        result(self.statePayload(snap))
                     }
                 }
             }
@@ -178,15 +185,16 @@ final class VpnChannelHandler: NSObject {
             self.waitSettled(start: false) { snap in
                 let state = self.lifecycle(snap)
                 self.runnerLog("stop settled status=\(self.connectionStatusName()) → \(state)")
-                result(["state": state, "upstream": self.currentUpstream(snap) ?? NSNull()] as [String: Any])
+                result(self.statePayload(snap))
             }
         }
     }
 
     private func status(result: @escaping FlutterResult) {
         let snap = VpnSharedState.snapshot()
-        result(["state": lifecycle(snap), "upstream": currentUpstream(snap) ?? NSNull(),
-                "error": snap.errorCode ?? NSNull()])
+        var m = statePayload(snap)
+        m["error"] = snap.errorCode ?? NSNull()
+        result(m)
     }
 
     private func clearError(result: @escaping FlutterResult) {
@@ -229,7 +237,9 @@ final class VpnChannelHandler: NSObject {
 
             if state != self.lastPushedState {
                 self.lastPushedState = state
-                sink(["type": "state", "state": state, "upstream": self.currentUpstream(snap) ?? NSNull()] as [String: Any])
+                var frame: [String: Any] = ["type": "state", "state": state]
+                frame["upstream"] = self.currentUpstream(snap) ?? NSNull()
+                sink(frame)
             }
             sink(["type": "stats",
                   "txBytes": snap.txBytes, "rxBytes": snap.rxBytes,
@@ -255,8 +265,9 @@ extension VpnChannelHandler: FlutterStreamHandler {
         startPolling()
         refreshManager()
         // 补发当前状态，对齐 Android attachSink 立即推帧
-        let snap = VpnSharedState.snapshot()
-        events(["type": "state", "state": lifecycle(snap), "upstream": currentUpstream(snap) ?? NSNull()] as [String: Any])
+        var frame = statePayload(VpnSharedState.snapshot())
+        frame["type"] = "state"
+        events(frame)
         return nil
     }
 
