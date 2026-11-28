@@ -1,6 +1,10 @@
 import os.log
 import Foundation
 
+/// DNS 并发上限：forwardDns 内 poll 最长 5s，若无上限，页面加载的查询风暴可占满 GCD 线程池
+/// （实测 v13 无超时保护时 174 查询后 bridge 全面停摆）；满额时收包线程等待槽位形成背压。
+private let dnsInFlight = DispatchSemaphore(value: 24)
+
 /// UDP ASSOCIATE 转发（RFC 1928；仅放行目标端口 53 → 223.5.5.5，其余丢弃计数；从 Socks5Bridge 拆出控制单文件行数）
 extension Socks5Bridge {
     
@@ -73,9 +77,11 @@ extension Socks5Bridge {
     
                 let payload = Array(pkt[hdrLen...])
                 ProbeLog.log("udp: datagram → \(dstHost):\(dstPort) \(payload.count)B")
-                // 并发查询：forwardDns 内阻塞 recv 最长 10s，不得卡住 UDP 收包循环
+                // 并发查询：forwardDns 内阻塞 poll 最长 5s，不得卡住 UDP 收包循环；并发数受 dnsInFlight 限制
+                dnsInFlight.wait()
                 DispatchQueue.global(qos: .utility).async {
                     self.forwardDns(payload, to: dstHost, via: udp, client: srcAddr, clientLen: srcLen)
+                    dnsInFlight.signal()
                 }
             }
             close(udp)

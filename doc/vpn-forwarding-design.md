@@ -102,7 +102,7 @@ idle ──start──> preparing ──授权通过──> running ──stop�
 
 - Android：tun2socks `--udpgw-remote-server-addr 127.0.0.1:7300 --udpgw-transparent-dns`；badvpn 的 udpgw 走 **TCP** 且帧封装为 PacketProto（2B **小端**长度 + 载荷，badvpn 协议全小端；BAddr 端口为网络字节序直通），载荷 = `udpgw_header`(1B flags + 2B conid) + 地址(IPv4 4B IP + 2B 端口) + payload；flags：KEEPALIVE=1 / DNS=4 / IPV6=8。`DnsForwarder` 为 TCP 服务器：KEEPALIVE 原样回显；仅放行目标端口 53，payload 经 protected UDP 发 223.5.5.5:53，响应按原 conid/原始地址回填；其余 UDP 丢弃并 `udpDropped++`；多查询并发线程 + 写口加锁防帧交错。
 - 注意：tun2socks 会把 udpgw 目标（127.0.0.1:7300）也作为普通目标走 SOCKS CONNECT，本地桥对**环回目标一律本机直连**，不经上游代理。
-- iOS：**NEDNSSettings 指向系统当前 DNS**（启动时读 `State:/Network/Global/DNS`，即 Wi-Fi DHCP 下发的路由器地址；读不到回落 223.5.5.5）——查询按 LAN 子网路由经 Wi-Fi 直连解析，不进隧道。不设 NEDNSSettings 时 iOS 在默认路由被隧道接管后会丢弃 Wi-Fi resolver（实测 resolver #1 无 nameserver、全部解析失败），故必须显式下发。隧道的 UDP 面仅承接 hev 的 SOCKS5 UDP ASSOCIATE：放行 53、poll 限时转发、其余丢弃计数。
+- iOS：**NEDNSSettings 必须显式下发（223.5.5.5，进隧道）**——不设时 iOS 在默认路由被隧道接管后会丢弃 Wi-Fi resolver（实测 resolver #1 无 nameserver、全设备解析 EAI_NONAME）；系统全局 DNS 不可编程读取（SCDynamicStore 仅 macOS；iOS 无 /etc/resolv.conf），无法指回 Wi-Fi DNS。查询经 hev 的 SOCKS5 UDP ASSOCIATE 到本地桥：仅放行 53、bridge 忽略目标地址一律直连转发 223.5.5.5（与 Android DnsForwarder 同语义）、poll 限时 5s、并发上限 24（防查询风暴占满 GCD 线程池）、clientFd EOF 退出防僵尸；其余 UDP 丢弃计数。
 
 ## 6. 前台服务（Android，targetSdk 36 合规）
 
@@ -156,15 +156,14 @@ idle ──start──> preparing ──授权通过──> running ──stop�
    重写在 **PacketTunnel extension 进程内**，监听 `127.0.0.1:10808`；hev 配置指向它。
    Swift 桥遵守 §4 CONNECT 转发条款（与 Kotlin 版逐条对齐）。
 2. **UDP/DNS 协议不同**：hev 走标准 **SOCKS5 UDP ASSOCIATE**（RFC 1928），不是 badvpn udpgw。
-   Swift 桥实现 UDP ASSOCIATE：仅放行目标端口 53、转发等待用 poll 限时（NECP 托管 socket 上
-   `SO_RCVTIMEO` 不生效，recv 会永久阻塞）、clientFd EOF 时退出防僵尸；其余 UDP 丢弃
-   `udpDropped++`。Android 的 PacketProto/udpgw 帧格式**不适用** iOS 侧。
-   **iOS DNS 覆盖**：NEDNSSettings 必须显式设置并指向系统当前 DNS（`State:/Network/Global/DNS`，
-   即 Wi-Fi DHCP 下发的路由器地址，实测 192.168.31.1）——查询走 LAN 子网路由经 Wi-Fi 直连，
-   不进隧道。两种验证过的失败模式：①隧道内转发（v13 及之前）在页面加载并发下近乎全灭
-   （174 查询仅 13 成功且零超时日志，随后 GCD 线程池耗尽、bridge 停摆）；②完全不设
-   NEDNSSettings（v14）时 iOS 丢弃 Wi-Fi resolver，全设备域名解析失败。UDP ASSOCIATE
-   保留作应用硬编码 DNS（如 8.8.8.8）的兜底：仅放行 53、poll 限时转发、clientFd EOF 退出防僵尸。
+   **iOS DNS 覆盖**：NEDNSSettings 必须显式下发 223.5.5.5（进隧道）——不设时 iOS 丢弃 Wi-Fi
+   resolver（实测 resolver #1 无 nameserver、全设备解析 EAI_NONAME）；系统全局 DNS 不可编程
+   读取（SCDynamicStore 仅 macOS，iOS 无 /etc/resolv.conf），故无法指回 Wi-Fi DNS。查询经
+   hev UDP associate 到本地桥，bridge 忽略目标地址一律直连转发 223.5.5.5（与 Android
+   DnsForwarder 同语义），poll 限时 5s + 并发上限 24（v13 实测 NECP 托管 socket 上
+   `SO_RCVTIMEO` 不生效、recv 永久阻塞致 174 查询后 GCD 线程池耗尽、bridge 停摆；限时+限并发
+   即该事故的结构性修复）+ clientFd EOF 退出防僵尸；其余 UDP 丢弃 `udpDropped++`。
+   Android 的 PacketProto/udpgw 帧格式**不适用** iOS 侧。
 3. **上游下发**：Runner 侧 `NEVPNManager` 保存配置（`serverAddress` 存 `host:port`），
    `startVPNTunnel(options:)` 传参；extension 从 `options`/protocol 读取。
 4. **状态回传**：extension 与 container 经 App Group **容器内 plist 文件**共享状态/统计
