@@ -311,15 +311,13 @@ final class Socks5Bridge {
             if let range = findHeaderEnd(buf) {
                 let header = buf[0..<range.0]
                 let leftover = Array(buf[range.1...])
-                let lineEnd = header.firstIndex(of: 0x20) ?? header.endIndex
-                let statusStr = String(bytes: header[header.startIndex..<lineEnd], encoding: .ascii) ?? ""
-                let codeStr = String(bytes: header[header.index(after: header.startIndex)..<lineEnd], encoding: .ascii) ?? ""
-                // 状态行形如 "HTTP/1.1 200"
-                let parts = statusStr.split(separator: " ")
+                let lineEnd = header.firstIndex(of: 0x0D) ?? header.endIndex
+                let statusLine = String(bytes: header[header.startIndex..<lineEnd], encoding: .ascii) ?? ""
+                // 状态行形如 "HTTP/1.1 200 Connection established"
+                let parts = statusLine.split(separator: " ")
                 if parts.count >= 2, let status = Int(parts[1]) {
                     return (status, leftover)
                 }
-                if let status = Int(codeStr.prefix(while: { $0.isNumber })) { return (status, leftover) }
                 return nil
             }
         }
