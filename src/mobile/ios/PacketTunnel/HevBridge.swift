@@ -31,6 +31,7 @@ final class HevBridge {
           ipv4: 10.10.10.2
           icmp: 'off'
         socks5:
+          # provider 进程内连 v4-mapped 127.0.0.1 被拒（errno 49），桥双栈监听，故指向 ::1 真 v6 回环
           address: '::1'
           port: \(ProxyScanPorts.socks5)
           udp: 'udp'

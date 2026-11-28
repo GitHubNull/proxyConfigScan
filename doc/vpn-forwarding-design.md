@@ -153,8 +153,10 @@ idle ──start──> preparing ──授权通过──> running ──stop�
 ### 9.3 与 Android 的关键差异（实现注意）
 
 1. **本地桥位置**：CONNECT 桥（SOCKS5 no-auth + CONNECT 子集 + 字节计数/半关闭）以 Swift
-   重写在 **PacketTunnel extension 进程内**，监听 `127.0.0.1:10808`；hev 配置指向它。
-   Swift 桥遵守 §4 CONNECT 转发条款（与 Kotlin 版逐条对齐）。
+   重写在 **PacketTunnel extension 进程内**，监听 `127.0.0.1:10808`，同端口另起 `[::1]:10808`
+   独立监听；hev 配置 `socks5.address` 指向 `::1`——provider 进程内 hev 连 v4-mapped
+   127.0.0.1 被拒（errno 49，2026-11-28 实测），TCP 与 UDP relay（ATYP=IPv6 指向 `[::1]`）
+   均走真 v6 回环。Swift 桥遵守 §4 CONNECT 转发条款（与 Kotlin 版逐条对齐）。
    **线程模型**：accept/单连接/单向泵全部用专用 Thread，不得用 GCD 全局队列跑长驻阻塞任务
    （全局池上限 64，页面并发下被连接泵+长驻 UDP associate 占满会饿死 accept/握手：实测 hev
    20 个 TCP 会话仅 11 个得到桥响应、其余卡死在 SOCKS5 响应，页面只出首资源）；UDP associate

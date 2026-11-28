@@ -6,7 +6,7 @@ enum ProbeLog {
     static var filePath: String { NSTemporaryDirectory() + "proxyscan-probe.log" }
     private static let lock = NSLock()
     private static let handle: FileHandle? = {
-        let path = filePath
+        let path = ProbeLog.filePath
         if !FileManager.default.fileExists(atPath: path) {
             FileManager.default.createFile(atPath: path, contents: nil)
         }
