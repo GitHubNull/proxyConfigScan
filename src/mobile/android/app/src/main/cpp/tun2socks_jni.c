@@ -47,6 +47,68 @@ static int g_thread_started;
 static int g_start_done;
 static int g_start_error;
 
+/*
+ * 替代 badvpn 原版 lwip_init_job_hadler:原版把监听 pcb 绑死 "ho0",但 lwIP 的
+ * netif_num 是跨 run 递增的文件静态变量,同进程第二次 run 网卡变成 "ho1",
+ * netif_is_named 要求 num 匹配 → 监听永不命中 → pretend_tcp 对全部 SYN 回 RST。
+ * 这里在 netif_add 后把 num 重编号回 0(此刻尚无 pcb 引用,安全),其余步骤与原版一致(仅 IPv4)。
+ */
+static void t2s_lwip_init_job_handler (void *unused)
+{
+    (void)unused;
+    ASSERT(!quitting)
+    ASSERT(netif_ipaddr.type == BADDR_TYPE_IPV4)
+    ASSERT(netif_netmask.type == BADDR_TYPE_IPV4)
+    ASSERT(!have_netif)
+    ASSERT(!listener)
+    ASSERT(!listener_ip6)
+
+    lwip_init();
+
+    ip4_addr_t addr;
+    addr.addr = netif_ipaddr.ipv4;
+    ip4_addr_t netmask;
+    netmask.addr = netif_netmask.ipv4;
+    ip4_addr_t gw;
+    ip4_addr_set_any(&gw);
+
+    if (!netif_add(&the_netif, &addr, &netmask, &gw, NULL, netif_init_func, netif_input_func)) {
+        BLog(BLOG_ERROR, "netif_add failed");
+        goto fail;
+    }
+    have_netif = 1;
+    the_netif.num = 0;
+
+    netif_set_up(&the_netif);
+    netif_set_link_up(&the_netif);
+    netif_set_pretend_tcp(&the_netif, 1);
+    netif_set_default(&the_netif);
+
+    struct tcp_pcb *l = tcp_new_ip_type(IPADDR_TYPE_V4);
+    if (!l) {
+        BLog(BLOG_ERROR, "tcp_new_ip_type failed");
+        goto fail;
+    }
+    if (tcp_bind_to_netif(l, "ho0") != ERR_OK) {
+        BLog(BLOG_ERROR, "tcp_bind_to_netif failed");
+        tcp_close(l);
+        goto fail;
+    }
+    tcp_bind_netif(l, &the_netif);
+    if (!(listener = tcp_listen(l))) {
+        BLog(BLOG_ERROR, "tcp_listen failed");
+        tcp_close(l);
+        goto fail;
+    }
+    tcp_accept(listener, listener_accept_func);
+    return;
+
+fail:
+    if (!quitting) {
+        terminate();
+    }
+}
+
 /* 初始化并运行事件循环；返回 0 或负值错误码（进入事件循环前通过条件变量上报就绪） */
 static int t2s_init_and_run (void)
 {
@@ -173,7 +235,7 @@ static int t2s_init_and_run (void)
         udp_mode = UdpModeNone;
     }
 
-    BPending_Init(&lwip_init_job, BReactor_PendingGroup(&ss), lwip_init_job_hadler, NULL);
+    BPending_Init(&lwip_init_job, BReactor_PendingGroup(&ss), t2s_lwip_init_job_handler, NULL);
     BPending_Set(&lwip_init_job);
 
     if (!(device_write_buf = (uint8_t *)BAlloc(BTap_GetMTU(&device)))) {
