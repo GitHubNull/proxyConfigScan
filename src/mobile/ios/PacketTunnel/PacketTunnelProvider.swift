@@ -194,11 +194,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         func attempt(_ name: String, nonblock: Bool, flow: UInt32, scope: UInt32, len: UInt8) {
-            let type = nonblock ? (SOCK_STREAM | SOCK_NONBLOCK) : SOCK_STREAM
-            let fd = socket(AF_INET6, type, 0)
+            let fd = socket(AF_INET6, SOCK_STREAM, 0)
             guard fd >= 0 else {
                 ProbeLog.log("hevshape: \(name) socket() 失败 errno=\(errno)")
                 return
+            }
+            if nonblock {
+                _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
             }
             var off: Int32 = 0
             _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
