@@ -159,7 +159,9 @@ idle ──start──> preparing ──授权通过──> running ──stop�
    （全局池上限 64，页面并发下被连接泵+长驻 UDP associate 占满会饿死 accept/握手：实测 hev
    20 个 TCP 会话仅 11 个得到桥响应、其余卡死在 SOCKS5 响应，页面只出首资源）；UDP associate
    各占一条专用 Thread 且并发上限 64（hev 按流新建 associate 且不主动关控制连接）；仅 DNS
-   转发短任务走全局池（并发上限 24）。
+   转发短任务走全局池（并发上限 24）。packetFlow 双向泵同样专用 Thread；hev 的 netif_output
+   为阻塞 writev，socketpair 缓冲调至 1MB（缓冲满会卡死 hev 事件循环，表现为已建隧道连接
+   全部停收数据）。
 2. **UDP/DNS 协议不同**：hev 走标准 **SOCKS5 UDP ASSOCIATE**（RFC 1928），不是 badvpn udpgw。
    **iOS DNS 覆盖**：NEDNSSettings 必须显式下发 223.5.5.5（进隧道）——不设时 iOS 丢弃 Wi-Fi
    resolver（实测 resolver #1 无 nameserver、全设备解析 EAI_NONAME）；系统全局 DNS 不可编程

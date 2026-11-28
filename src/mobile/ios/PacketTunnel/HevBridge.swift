@@ -17,7 +17,6 @@ private func hev_quit() -> Void
 final class HevBridge {
     private var pair: (Int32, Int32) = (-1, -1)
     private var running = false
-    private let pumpQueue = DispatchQueue(label: "proxyscan.hev.pump", qos: .utility, attributes: .concurrent)
 
     /// hev 侧收包缓冲（family header 4B + MTU）
     private static let mtu = 1500
@@ -47,6 +46,13 @@ final class HevBridge {
         guard socketpair(AF_UNIX, SOCK_DGRAM, 0, &fds) == 0 else { return -1 }
         pair = (fds[0], fds[1])
         running = true
+        // hev 侧 netif_output 是阻塞 writev：socketpair 缓冲满会把 hev 事件循环整体卡死。
+        // 加大收发缓冲吸收突发（TLS 握手 flight 一次性 2-4KB，页面并发下瞬时多连接突发）。
+        var sz: Int32 = 1 << 20
+        for fd in [fds[0], fds[1]] {
+            setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sz, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &sz, socklen_t(MemoryLayout<Int32>.size))
+        }
         os_log(.default, "[ProxyScan] hev: socketpair ok fds=%d,%d", fds[0], fds[1])
 
         let config = makeConfig()
@@ -69,12 +75,14 @@ final class HevBridge {
     ///
     /// readPackets 是完成回调式异步 API，必须在回调内串行发起下一次读取；
     /// 用同步 while 包一层会瞬间堆积海量未完成读取（CPU 打满、入包被复制多份）。
+    /// 专用 Thread 起泵：GCD 全局池在页面并发下会被长驻任务占满（v16 桥事故同机理）。
     func startFlowToHevPump(_ packetFlow: NEPacketTunnelFlow) {
-        pumpQueue.async { self.readNext(packetFlow) }
+        Thread.detachNewThread { [weak self] in self?.readNext(packetFlow) }
     }
 
     private var flowPacketCount = 0
     private var flowByteCount = 0
+    private var toFlowPacketCount = 0
 
     private func readNext(_ packetFlow: NEPacketTunnelFlow) {
         guard running else { return }
@@ -89,15 +97,12 @@ final class HevBridge {
                 }
                 self.flowPacketCount += 1
                 self.flowByteCount += pkt.count
-                if self.flowPacketCount <= 3 {
-                    os_log(.default, "[ProxyScan] hev: flow→hev 第 %d 包 len=%d proto=%d", self.flowPacketCount, pkt.count, protocols[i].intValue)
+                if self.flowPacketCount <= 80 || self.flowPacketCount % 25 == 0 || sent != frameLen {
+                    ProbeLog.log("hev: flow→hev #\(self.flowPacketCount) len=\(pkt.count) proto=\(protocols[i].intValue) sent=\(sent)")
                 }
                 if sent != frameLen {
-                    os_log(.default, "[ProxyScan] hev: send 失败 errno=%d (pkt %dB)", errno, frameLen)
+                    ProbeLog.log("hev: flow→hev send 失败 errno=\(errno) (pkt \(frameLen)B)")
                 }
-            }
-            if self.flowPacketCount % 100 == 0 {
-                os_log(.default, "[ProxyScan] hev: flow→hev 累计 %d 包 %d 字节", self.flowPacketCount, self.flowByteCount)
             }
             self.readNext(packetFlow)
         }
@@ -105,9 +110,9 @@ final class HevBridge {
 
     /// hev → packetFlow：读 utun 帧（4B 头 + IP 包），剥头后注入
     func startHevToFlowPump(_ packetFlow: NEPacketTunnelFlow) {
-        pumpQueue.async {
+        Thread.detachNewThread { [weak self] in
+            guard let self else { return }
             var buf = [UInt8](repeating: 0, count: 4 + Self.mtu + 64)
-            var injectCount = 0
             while self.running {
                 let n = recv(self.pair.0, &buf, buf.count, 0)
                 if n > 4 {
@@ -120,17 +125,14 @@ final class HevBridge {
                     } else if family == AF_INET6 {
                         packetFlow.writePackets([Data(pkt)], withProtocols: [NSNumber(value: AF_INET6)])
                     }
-                    injectCount += 1
-                    if injectCount <= 3 {
-                        os_log(.default, "[ProxyScan] hev: hev→flow 注入第 %d 包 len=%d", injectCount, n - 4)
-                    }
-                    if injectCount % 100 == 0 {
-                        os_log(.default, "[ProxyScan] hev: hev→flow 累计注入 %d 包", injectCount)
+                    self.toFlowPacketCount += 1
+                    if self.toFlowPacketCount <= 80 || self.toFlowPacketCount % 25 == 0 {
+                        ProbeLog.log("hev: hev→flow #\(self.toFlowPacketCount) len=\(n - 4) fam=\(family)")
                     }
                     continue
                 }
                 if n < 0, errno == EINTR { continue }
-                os_log(.default, "[ProxyScan] hev: 读泵退出 n=%d errno=%d", n, errno)
+                ProbeLog.log("hev: hev→flow 泵退出 n=\(n) errno=\(errno) 首字节=\(Array(buf[0..<min(4, max(n, 0))]))")
                 break // 短帧/EOF/错误（含 stop 关 fd 唤醒）：退出避免忙等
             }
         }

@@ -340,20 +340,34 @@ final class Socks5Bridge {
 
     private func relayBidirectional(clientFd: Int32, upstreamFd: Int32, label: String) {
         let group = DispatchGroup()
+        let abortLock = NSLock()
+        var aborted = false
+        // 一侧 RST/写失败 → 双侧 shutdown，唤醒对向阻塞的 read；否则 group.wait 永挂、fd/线程泄漏
+        func abortBoth() {
+            abortLock.lock()
+            let already = aborted
+            aborted = true
+            abortLock.unlock()
+            guard !already else { return }
+            shutdown(clientFd, SHUT_RDWR)
+            shutdown(upstreamFd, SHUT_RDWR)
+        }
         group.enter()
         Thread.detachNewThread { [weak self] in
-            self?.pump(src: upstreamFd, dst: clientFd, countTx: false, label: label)
+            let err = self?.pump(src: upstreamFd, dst: clientFd, countTx: false, label: label) ?? true
+            if err { abortBoth() }
             group.leave()
         }
         // 当前（每连接专用）线程方向：client → upstream，之后关 upstream 写口
-        pump(src: clientFd, dst: upstreamFd, countTx: true, label: label)
+        if pump(src: clientFd, dst: upstreamFd, countTx: true, label: label) { abortBoth() }
         group.wait()
         shutdown(clientFd, SHUT_RDWR); close(clientFd)
         shutdown(upstreamFd, SHUT_RDWR); close(upstreamFd)
     }
 
-    /// 单向泵：src read → dst write；EOF → shutdown(dst, WR)；RST/错误 → 对向也关（由上层收尾）
-    private func pump(src: Int32, dst: Int32, countTx: Bool, label: String) {
+    /// 单向泵：src read → dst write；EOF → shutdown(dst, WR)；错误 → 返回 true（上层关双侧）
+    @discardableResult
+    private func pump(src: Int32, dst: Int32, countTx: Bool, label: String) -> Bool {
         var buf = [UInt8](repeating: 0, count: 16384)
         var total = 0
         let dir = countTx ? "c→u" : "u→c"
@@ -362,18 +376,18 @@ final class Socks5Bridge {
             if n == 0 {
                 ProbeLog.log("bridge: relay eof \(label) \(dir) bytes=\(total)")
                 shutdown(dst, SHUT_WR) // 半关闭传播
-                return
+                return false
             }
             if n < 0 {
                 if errno == EINTR { continue }
                 ProbeLog.log("bridge: relay err \(label) \(dir) bytes=\(total) errno=\(errno)")
-                return // RST 或错误：静默退出，双向关闭由 relay 收尾
+                return true // RST 或错误：静默退出，上层关闭双侧
             }
             total += n
             if countTx { stats.addTx(n) } else { stats.addRx(n) }
             if !writeAll(dst, Array(buf[0..<n])) {
                 ProbeLog.log("bridge: relay 写失败 \(label) \(dir) bytes=\(total) errno=\(errno)")
-                return
+                return true
             }
         }
     }
