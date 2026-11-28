@@ -22,6 +22,7 @@ EXT_SOURCES = %w[
   PacketTunnel/Socks5BridgeUdp.swift
   PacketTunnel/HevBridge.swift
   PacketTunnel/PacketTunnelProvider.swift
+  PacketTunnel/ProbeLog.swift
 ].freeze
 
 project = Xcodeproj::Project.open(PROJECT_PATH)

@@ -48,7 +48,10 @@ final class Socks5Bridge {
     /// 启动监听；失败抛错（端口占用等）。
     func start() throws {
         let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { throw errnoError("socket") }
+        guard fd >= 0 else {
+            ProbeLog.log("bridge: socket() 失败 errno=\(errno)")
+            throw errnoError("socket")
+        }
         var one: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
 
@@ -62,16 +65,24 @@ final class Socks5Bridge {
                 bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        guard bindResult == 0 else { close(fd); throw errnoError("bind 10808") }
-        guard listen(fd, 128) == 0 else { close(fd); throw errnoError("listen") }
+        guard bindResult == 0 else {
+            ProbeLog.log("bridge: bind 10808 失败 errno=\(errno)")
+            close(fd); throw errnoError("bind 10808")
+        }
+        guard listen(fd, 128) == 0 else {
+            ProbeLog.log("bridge: listen 失败 errno=\(errno)")
+            close(fd); throw errnoError("listen")
+        }
 
         listenFd = fd
         running = true
         queue.async { self.acceptLoop() }
+        ProbeLog.log("bridge: 监听 127.0.0.1:\(ProxyScanPorts.socks5) fd=\(fd)")
     }
 
     func stop() {
         running = false
+        ProbeLog.log("bridge: stop")
         if listenFd >= 0 { shutdown(listenFd, SHUT_RDWR); close(listenFd); listenFd = -1 }
         if udpFd >= 0 { close(udpFd); udpFd = -1 }
     }
@@ -85,6 +96,7 @@ final class Socks5Bridge {
             let client = accept(listenFd, &addr, &len)
             if client < 0 { continue }
             os_log(.default, "[ProxyScan] 桥: accept 新客户端 fd=%d", client)
+            ProbeLog.log("bridge: accept fd=\(client)")
             DispatchQueue.global(qos: .utility).async { self.handleConnection(client) }
         }
     }
@@ -111,6 +123,7 @@ final class Socks5Bridge {
         guard readFully(fd, &req, 4), req[0] == 5 else { return }
         guard let target = readAddress(fd, atyp: req[3]) else { return }
         os_log(.default, "[ProxyScan] socks5: 新连接 cmd=%d target=%@:%d", req[1], target.host, target.port)
+        ProbeLog.log("socks5: 新连接 cmd=\(req[1]) target=\(target.host):\(target.port)")
 
         switch req[1] {
         case 0x01: // CONNECT
@@ -166,12 +179,14 @@ final class Socks5Bridge {
     private func handleConnect(_ clientFd: Int32, target: (host: String, port: Int, raw: [UInt8])) {
         // 目标为环回 → 本机直连（与 Android 一致，防套娃）
         if target.host == "127.0.0.1" || target.host == "::1" || target.host.lowercased() == "localhost" {
+            ProbeLog.log("bridge: CONNECT \(target.host):\(target.port) 环回→本机直连")
             guard directConnectAndRelay(clientFd, target: target) else { return }
             return
         }
 
         let up = upstream
         os_log(.default, "[ProxyScan] 桥: CONNECT %@:%d → 上游 %@:%d", target.host, target.port, up.0, up.1)
+        ProbeLog.log("bridge: CONNECT \(target.host):\(target.port) → 上游 \(up.0):\(up.1)")
         let bracketedHost = target.host.contains(":") ? "[\(target.host)]" : target.host
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
@@ -179,6 +194,7 @@ final class Socks5Bridge {
         var resolved: UnsafeMutablePointer<addrinfo>?
         let gai = getaddrinfo(up.0, String(up.1), &hints, &resolved)
         guard gai == 0, resolved != nil else {
+            ProbeLog.log("bridge: getaddrinfo(上游 \(up.0)) 失败 rc=\(gai)")
             failureHandler("DNS 解析上游失败 \(up.0)")
             _ = writeAll(clientFd, [0x05, 0x04, 0x00, 0x01, 0, 0, 0, 0, 0, 0]) // host unreachable
             return
@@ -193,8 +209,11 @@ final class Socks5Bridge {
                 var tv = timeval(tv_sec: 10, tv_usec: 0)
                 setsockopt(cand, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
                 let ok = connect(cand, cur.pointee.ai_addr, cur.pointee.ai_addrlen)
+                ProbeLog.log("bridge: 连上游候选 family=\(cur.pointee.ai_family) connect rc=\(ok) errno=\(ok == 0 ? 0 : errno)")
                 if ok == 0 { upstreamFd = cand; break }
                 close(cand)
+            } else {
+                ProbeLog.log("bridge: 上游 socket() 失败 errno=\(errno)")
             }
             rp = cur.pointee.ai_next
         }
@@ -202,17 +221,20 @@ final class Socks5Bridge {
 
         guard upstreamFd >= 0 else {
             os_log(.default, "[ProxyScan] 桥: 上游连接失败 errno=%d", errno)
+            ProbeLog.log("bridge: 上游全部候选连接失败 errno=\(errno)")
             failureHandler("连不上上游 \(up.0):\(up.1)")
             _ = writeAll(clientFd, [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0]) // connection refused
             return
         }
         os_log(.default, "[ProxyScan] 桥: 上游已连接，发送 CONNECT 握手")
+        ProbeLog.log("bridge: 上游已连接，发 CONNECT 握手")
 
         // CONNECT 握手：发请求 → 严格解析响应头；非 2xx 透传给客户端；200 后残余字节原样转发
         let request = "CONNECT \(bracketedHost):\(target.port) HTTP/1.1\r\nHost: \(bracketedHost):\(target.port)\r\n\r\n"
         guard writeAll(upstreamFd, Array(request.utf8)) else { close(upstreamFd); return }
 
         guard let (status, leftover) = readConnectResponse(upstreamFd) else {
+            ProbeLog.log("bridge: 上游 CONNECT 握手无响应")
             failureHandler("上游 \(up.0):\(up.1) 握手无响应")
             close(upstreamFd)
             _ = writeAll(clientFd, [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
@@ -221,6 +243,7 @@ final class Socks5Bridge {
 
         guard (200...299).contains(status) else {
             // 非 2xx：响应头 + 残余字节原样透传给应用侧
+            ProbeLog.log("bridge: 上游 CONNECT 返回 \(status)")
             failureHandler("上游返回非 2xx（\(status)）")
             _ = writeAll(clientFd, leftover)
             close(upstreamFd)
@@ -234,6 +257,7 @@ final class Socks5Bridge {
         if !leftover.isEmpty {
             guard writeAll(clientFd, leftover) else { close(upstreamFd); return }
         }
+        ProbeLog.log("bridge: CONNECT \(target.host):\(target.port) 隧道建立")
         successHandler()
 
         relayBidirectional(clientFd: clientFd, upstreamFd: upstreamFd)
@@ -323,14 +347,17 @@ final class Socks5Bridge {
         var rp: UnsafeMutablePointer<addrinfo>? = resolved
         while let cur = rp {
             let cand = socket(cur.pointee.ai_family, cur.pointee.ai_socktype, cur.pointee.ai_protocol)
-            if cand >= 0 && connect(cand, cur.pointee.ai_addr, cur.pointee.ai_addrlen) == 0 {
-                fd = cand; break
+            if cand >= 0 {
+                let ok = connect(cand, cur.pointee.ai_addr, cur.pointee.ai_addrlen)
+                ProbeLog.log("bridge: 直连 \(target.host):\(target.port) family=\(cur.pointee.ai_family) connect rc=\(ok) errno=\(ok == 0 ? 0 : errno)")
+                if ok == 0 { fd = cand; break }
+                close(cand)
             }
-            if cand >= 0 { close(cand) }
             rp = cur.pointee.ai_next
         }
         freeaddrinfo(resolved)
         guard fd >= 0 else {
+            ProbeLog.log("bridge: 直连 \(target.host):\(target.port) 全部失败")
             _ = writeAll(clientFd, [0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
             return false
         }

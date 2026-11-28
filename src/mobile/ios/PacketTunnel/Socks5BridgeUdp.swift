@@ -19,7 +19,7 @@ extension Socks5Bridge {
                     bind(udp, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
                 }
             }
-            guard bindOk == 0 else { close(udp); return }
+            guard bindOk == 0 else { close(udp); ProbeLog.log("udp: relay bind 失败 errno=\(errno)"); return }
             var addrLen = socklen_t(MemoryLayout<sockaddr_in>.size)
             _ = withUnsafeMutablePointer(to: &bound) {
                 $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -33,6 +33,7 @@ extension Socks5Bridge {
             reply.append(UInt8(relayPort >> 8)); reply.append(UInt8(relayPort & 0xFF))
             guard writeAll(clientFd, reply) else { close(udp); return }
             udpFd = udp
+            ProbeLog.log("udp: relay 已绑定 127.0.0.1:\(relayPort)")
     
             // UDP 转发循环（超时轮询以便 stop 退出）
             var buf = [UInt8](repeating: 0, count: 65535)
@@ -57,6 +58,7 @@ extension Socks5Bridge {
                 guard dstPort == 53 else { stats.addUdpDropped(); continue } // 非 53 UDP 按设计丢弃
     
                 let payload = Array(pkt[hdrLen...])
+                ProbeLog.log("udp: datagram → \(dstHost):\(dstPort) \(payload.count)B")
                 // 并发查询：forwardDns 内阻塞 recv 最长 10s，不得卡住 UDP 收包循环
                 DispatchQueue.global(qos: .utility).async {
                     self.forwardDns(payload, to: dstHost, via: udp, client: srcAddr, clientLen: srcLen)
@@ -101,10 +103,16 @@ extension Socks5Bridge {
             hints.ai_family = AF_INET
             hints.ai_socktype = SOCK_DGRAM
             var resolved: UnsafeMutablePointer<addrinfo>?
-            guard getaddrinfo(ProxyScanPorts.dnsServer, "53", &hints, &resolved) == 0, let rp = resolved else { return }
+            guard getaddrinfo(ProxyScanPorts.dnsServer, "53", &hints, &resolved) == 0, let rp = resolved else {
+                ProbeLog.log("udp: getaddrinfo(\(ProxyScanPorts.dnsServer)) 失败")
+                return
+            }
     
             let queryFd = socket(rp.pointee.ai_family, rp.pointee.ai_socktype, rp.pointee.ai_protocol)
-            guard queryFd >= 0 else { freeaddrinfo(resolved); return }
+            guard queryFd >= 0 else {
+                ProbeLog.log("udp: dns socket() 失败 errno=\(errno)")
+                freeaddrinfo(resolved); return
+            }
     
             var tv = timeval(tv_sec: 10, tv_usec: 0)
             setsockopt(queryFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
@@ -112,13 +120,21 @@ extension Socks5Bridge {
             let sent = payload.withUnsafeBytes { ptr -> Int in
                 sendto(queryFd, ptr.baseAddress, payload.count, 0, rp.pointee.ai_addr, rp.pointee.ai_addrlen)
             }
+            let sendErrno = sent < 0 ? errno : 0
             freeaddrinfo(resolved)
-            guard sent == payload.count else { close(queryFd); return }
+            guard sent == payload.count else {
+                ProbeLog.log("udp: dns sendto=\(sent)/\(payload.count) errno=\(sendErrno)")
+                close(queryFd); return
+            }
     
             var resp = [UInt8](repeating: 0, count: 65535)
             let rn = recv(queryFd, &resp, resp.count, 0)
+            let recvErrno = rn < 0 ? errno : 0
             close(queryFd)
-            guard rn > 0 else { return }
+            guard rn > 0 else {
+                ProbeLog.log("udp: dns recv=\(rn) errno=\(recvErrno)")
+                return
+            }
     
             // 回包重封装：RSV FRAG ATYP(IPv4) SRC.ADDR SRC.PORT DATA
             var outPkt: [UInt8] = [0, 0, 0, 0x01]
