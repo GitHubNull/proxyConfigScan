@@ -32,7 +32,7 @@ final class HevBridge {
           ipv4: 10.10.10.2
           icmp: 'off'
         socks5:
-          address: 127.0.0.1
+          address: '::1'
           port: \(ProxyScanPorts.socks5)
           udp: 'udp'
         misc:
