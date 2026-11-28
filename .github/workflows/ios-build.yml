@@ -26,6 +26,7 @@ jobs:
           python3 - <<'PY'
           p = 'src/core/src/hev-socks5-client.c'
           s = open(p).read()
+          s = s.replace('#include <string.h>', '#include <errno.h>\n#include <string.h>', 1)
           old = 'LOG_I ("%p socks5 client connect", self);'
           new = ('LOG_I ("%p socks5 client connect errno=%d len=%u flow=%08x scope=%u", '
                  'self, errno, ((unsigned char *)&saddr)[0], saddr.sin6_flowinfo, saddr.sin6_scope_id);')
