@@ -47,6 +47,7 @@ class ProxyVpnService : VpnService() {
             }
             ACTION_STOP -> {
                 VpnEngine.stop()
+                stopSelf()
             }
             else -> Logger.w("ProxyVpnService 收到未知 action: ${intent?.action}")
         }
