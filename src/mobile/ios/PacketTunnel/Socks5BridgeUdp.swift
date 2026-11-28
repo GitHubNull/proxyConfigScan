@@ -41,12 +41,20 @@ extension Socks5Bridge {
             udpFd = udp
             ProbeLog.log("udp: relay 已绑定 [::1]:\(relayPort)")
     
-            // UDP 转发循环（超时轮询以便 stop 退出）
+            // UDP 转发循环（超时轮询以便 stop 退出；clientFd EOF → associate 结束，防僵尸）
             var buf = [UInt8](repeating: 0, count: 65535)
-            var pollSet = pollfd(fd: udp, events: Int16(POLLIN), revents: 0)
+            var pfds = [
+                pollfd(fd: udp, events: Int16(POLLIN), revents: 0),
+                pollfd(fd: clientFd, events: Int16(POLLIN), revents: 0),
+            ]
             while running {
-                let pr = poll(&pollSet, 1, 500)
-                if pr <= 0 || (pollSet.revents & Int16(POLLIN)) == 0 { continue }
+                let pr = poll(&pfds, 2, 500)
+                if pr <= 0 { continue }
+                if pfds[1].revents & Int16(POLLIN) != 0 {
+                    var tmp: UInt8 = 0
+                    if recv(clientFd, &tmp, 1, Int32(MSG_PEEK)) <= 0 { break }
+                }
+                if pfds[0].revents & Int16(POLLIN) == 0 { continue }
     
                 var srcAddr = sockaddr_storage()
                 var srcLen = socklen_t(MemoryLayout<sockaddr_storage>.size)
@@ -119,10 +127,7 @@ extension Socks5Bridge {
                 ProbeLog.log("udp: dns socket() 失败 errno=\(errno)")
                 freeaddrinfo(resolved); return
             }
-    
-            var tv = timeval(tv_sec: 10, tv_usec: 0)
-            setsockopt(queryFd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-    
+
             let sent = payload.withUnsafeBytes { ptr -> Int in
                 sendto(queryFd, ptr.baseAddress, payload.count, 0, rp.pointee.ai_addr, rp.pointee.ai_addrlen)
             }
@@ -132,7 +137,15 @@ extension Socks5Bridge {
                 ProbeLog.log("udp: dns sendto=\(sent)/\(payload.count) errno=\(sendErrno)")
                 close(queryFd); return
             }
-    
+
+            // NECP 托管的 socket 上 SO_RCVTIMEO 不生效（实测 recv 永久阻塞），改用 poll 限时
+            var pfd = pollfd(fd: queryFd, events: Int16(POLLIN), revents: 0)
+            let pr = poll(&pfd, 1, 5000)
+            guard pr > 0, pfd.revents & Int16(POLLIN) != 0 else {
+                ProbeLog.log("udp: dns 等待响应超时 pr=\(pr)")
+                close(queryFd); return
+            }
+
             var resp = [UInt8](repeating: 0, count: 65535)
             let rn = recv(queryFd, &resp, resp.count, 0)
             let recvErrno = rn < 0 ? errno : 0

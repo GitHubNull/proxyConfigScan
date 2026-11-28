@@ -102,7 +102,7 @@ idle ──start──> preparing ──授权通过──> running ──stop�
 
 - Android：tun2socks `--udpgw-remote-server-addr 127.0.0.1:7300 --udpgw-transparent-dns`；badvpn 的 udpgw 走 **TCP** 且帧封装为 PacketProto（2B **小端**长度 + 载荷，badvpn 协议全小端；BAddr 端口为网络字节序直通），载荷 = `udpgw_header`(1B flags + 2B conid) + 地址(IPv4 4B IP + 2B 端口) + payload；flags：KEEPALIVE=1 / DNS=4 / IPV6=8。`DnsForwarder` 为 TCP 服务器：KEEPALIVE 原样回显；仅放行目标端口 53，payload 经 protected UDP 发 223.5.5.5:53，响应按原 conid/原始地址回填；其余 UDP 丢弃并 `udpDropped++`；多查询并发线程 + 写口加锁防帧交错。
 - 注意：tun2socks 会把 udpgw 目标（127.0.0.1:7300）也作为普通目标走 SOCKS CONNECT，本地桥对**环回目标一律本机直连**，不经上游代理。
-- iOS：NETunnelNetworkSettings 配公共 DNS；NEPacketTunnelFlow 的 UDP 读口同样仅处理 53。
+- iOS：**不设 DNS 覆盖**（无 NEDNSSettings）——DNS 走系统解析器经 Wi-Fi 直连解析（LAN 路由，不进隧道；隧道内转发在并发下不可靠，见 §9.3-2）。隧道的 UDP 面仅承接 hev 的 SOCKS5 UDP ASSOCIATE：放行 53、poll 限时转发、其余丢弃计数。
 
 ## 6. 前台服务（Android，targetSdk 36 合规）
 
@@ -156,13 +156,18 @@ idle ──start──> preparing ──授权通过──> running ──stop�
    重写在 **PacketTunnel extension 进程内**，监听 `127.0.0.1:10808`；hev 配置指向它。
    Swift 桥遵守 §4 CONNECT 转发条款（与 Kotlin 版逐条对齐）。
 2. **UDP/DNS 协议不同**：hev 走标准 **SOCKS5 UDP ASSOCIATE**（RFC 1928），不是 badvpn udpgw。
-   Swift 桥实现 UDP ASSOCIATE：仅放行目标端口 53，DNS payload 直连 223.5.5.5:53
-   （NWConnection），其余 UDP 丢弃 `udpDropped++`。Android 的 PacketProto/udpgw 帧格式
-   **不适用** iOS 侧。
+   Swift 桥实现 UDP ASSOCIATE：仅放行目标端口 53、转发等待用 poll 限时（NECP 托管 socket 上
+   `SO_RCVTIMEO` 不生效，recv 会永久阻塞）、clientFd EOF 时退出防僵尸；其余 UDP 丢弃
+   `udpDropped++`。Android 的 PacketProto/udpgw 帧格式**不适用** iOS 侧。
+   **iOS 隧道不设 DNS 覆盖**（无 NEDNSSettings）：DNS 由系统解析器经 Wi-Fi 直连解析、查询
+   不进隧道——实测隧道内转发在页面加载并发下近乎全灭（174 查询仅 13 成功且零超时日志，
+   随后 GCD 线程池耗尽、bridge 停摆），2026-11-28 定案。Android 侧 DNS 仍走隧道内 DnsForwarder。
 3. **上游下发**：Runner 侧 `NEVPNManager` 保存配置（`serverAddress` 存 `host:port`），
    `startVPNTunnel(options:)` 传参；extension 从 `options`/protocol 读取。
-4. **状态回传**：extension 与 container 经 App Group（UserDefaults suite）共享状态/统计，
-   Runner 侧 EventChannel 轮询转发给 Dart（双端事件面不变）。
+4. **状态回传**：extension 与 container 经 App Group **容器内 plist 文件**共享状态/统计
+   （UserDefaults suite 在 TrollStore/侧载签名下跨进程写不落盘——plist mtime 冻结、Runner
+   永远读旧值，2026-11-28 改文件直写）；Runner 侧 EventChannel 轮询转发给 Dart（双端事件面不变）。
+   运行态 UI 的事实源是 `NEVPNStatus`，共享区只承载 stats/error/upstream 细节。
 5. **签名**：NetworkExtension（packet-tunnel-provider）+ App Groups entitlement；
    免费 Apple ID 7 天侧载，长期需付费账号（99$/年），见 known-limitations。
 

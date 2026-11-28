@@ -180,6 +180,13 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             ProbeLog.log("selftest: UDP DNS sendto=\(sent)/\(q.count) errno=\(sendErrno)")
             close(ufd); return
         }
+        // SO_RCVTIMEO 在 NECP socket 上不保证生效，用 poll 限时
+        var dpfd = pollfd(fd: ufd, events: Int16(POLLIN), revents: 0)
+        let dpr = poll(&dpfd, 1, 3000)
+        if dpr <= 0 {
+            ProbeLog.log("selftest: UDP DNS poll 超时/失败 pr=\(dpr)")
+            close(ufd); return
+        }
         var rb = [UInt8](repeating: 0, count: 512)
         let rn = recv(ufd, &rb, rb.count, 0)
         ProbeLog.log("selftest: UDP DNS sendto=\(sent) recv=\(rn) errno=\(rn < 0 ? errno : 0)")
@@ -309,9 +316,9 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let ipv4 = NEIPv4Settings(addresses: ["10.10.10.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4
-        let dns = NEDNSSettings(servers: [ProxyScanPorts.dnsServer])
-        dns.matchDomains = [""] // 全部域名走该 DNS
-        settings.dnsSettings = dns
+        // 刻意不设 NEDNSSettings：DNS 走系统解析器经 Wi-Fi 直连（LAN 路由不进隧道）。
+        // provider 进程 NECP socket 上 SO_RCVTIMEO 不生效，隧道内 DNS 转发会永久阻塞
+        // GCD 线程池（实测单次页面加载 174 查询仅 13 成功、且零失败日志，随后 bridge 停摆）。
         settings.mtu = 1500
         return settings
     }
