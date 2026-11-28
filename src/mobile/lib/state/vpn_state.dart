@@ -36,8 +36,7 @@ class VpnSnapshot {
 
 /// 引擎控制器：封装 [ProxyEngine]，把原生事件流折叠成 [VpnSnapshot]。
 class VpnController {
-  VpnController(this._engine, {void Function(ProxyConfig config)? onStart})
-      : _onStart = onStart;
+  VpnController(this._engine, {this._onStart});
 
   final ProxyEngine _engine;
   final void Function(ProxyConfig config)? _onStart;
