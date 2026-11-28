@@ -22,6 +22,17 @@ jobs:
         run: |
           git clone --recursive --depth 1 https://github.com/heiher/hev-socks5-tunnel /tmp/hev
           cd /tmp/hev
+          # 探针 v5：打印 socks5 TCP connect 失败的实际 errno 与 sockaddr 原始字段
+          python3 - <<'PY'
+          p = 'src/core/src/hev-socks5-client.c'
+          s = open(p).read()
+          old = 'LOG_I ("%p socks5 client connect", self);'
+          new = ('LOG_I ("%p socks5 client connect errno=%d len=%u flow=%08x scope=%u", '
+                 'self, errno, ((unsigned char *)&saddr)[0], saddr.sin6_flowinfo, saddr.sin6_scope_id);')
+          if old not in s:
+              raise SystemExit('hev patch anchor not found')
+          open(p, 'w').write(s.replace(old, new, 1))
+          PY
           ./build-apple.sh
           HEV_XC=$(find . -maxdepth 2 -name "HevSocks5Tunnel.xcframework" | head -1)
           mkdir -p "$GITHUB_WORKSPACE/src/mobile/ios/Frameworks"

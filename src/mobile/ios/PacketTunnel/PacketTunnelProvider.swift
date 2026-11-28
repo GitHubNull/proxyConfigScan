@@ -148,6 +148,8 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
             freeaddrinfo(res)
         }
 
+        runHevShapeSelfTest()
+
         var uh = addrinfo()
         uh.ai_family = AF_INET
         uh.ai_socktype = SOCK_DGRAM
@@ -180,6 +182,55 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let rn = recv(ufd, &rb, rb.count, 0)
         ProbeLog.log("selftest: UDP DNS sendto=\(sent) recv=\(rn) errno=\(rn < 0 ? errno : 0)")
         close(ufd)
+    }
+
+    /// 复刻 hev 的 connect 形态（AF_INET6 + IPV6_V6ONLY=0 + v4-mapped 127.0.0.1），
+    /// 区分「干净 sockaddr / hev 实际未初始化栈字段 / 非阻塞 connect」三种情形。
+    private func runHevShapeSelfTest() {
+        var mapped = in6_addr()
+        withUnsafeMutableBytes(of: &mapped) { raw in
+            let b = raw.bindMemory(to: UInt8.self)
+            b[10] = 0xff; b[11] = 0xff; b[12] = 127; b[15] = 1
+        }
+
+        func attempt(_ name: String, nonblock: Bool, flow: UInt32, scope: UInt32, len: UInt8) {
+            let type = nonblock ? (SOCK_STREAM | SOCK_NONBLOCK) : SOCK_STREAM
+            let fd = socket(AF_INET6, type, 0)
+            guard fd >= 0 else {
+                ProbeLog.log("hevshape: \(name) socket() 失败 errno=\(errno)")
+                return
+            }
+            var off: Int32 = 0
+            _ = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &off, socklen_t(MemoryLayout<Int32>.size))
+            var sa = sockaddr_in6()
+            sa.sin6_len = len
+            sa.sin6_family = sa_family_t(AF_INET6)
+            sa.sin6_port = in_port_t(ProxyScanPorts.socks5).bigEndian
+            sa.sin6_flowinfo = flow
+            sa.sin6_addr = mapped
+            sa.sin6_scope_id = scope
+            let rc = withUnsafePointer(to: &sa) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            let connectErrno = rc < 0 ? errno : 0
+            var soErr: Int32 = 0
+            if rc < 0 && connectErrno == EINPROGRESS {
+                var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                _ = poll(&pfd, 1, 2000)
+                var sl = socklen_t(MemoryLayout<Int32>.size)
+                _ = getsockopt(fd, SOL_SOCKET, SO_ERROR, &soErr, &sl)
+            }
+            ProbeLog.log("hevshape: \(name) connect rc=\(rc) errno=\(connectErrno) soerr=\(soErr)")
+            close(fd)
+        }
+
+        attempt("干净阻塞", nonblock: false, flow: 0, scope: 0, len: 28)
+        attempt("垃圾flow阻塞", nonblock: false, flow: 0xDEADBEEF, scope: 0x12345678, len: 28)
+        attempt("垃圾len阻塞", nonblock: false, flow: 0, scope: 0, len: 0)
+        attempt("干净非阻塞", nonblock: true, flow: 0, scope: 0, len: 28)
+        attempt("垃圾flow非阻塞", nonblock: true, flow: 0xDEADBEEF, scope: 0x12345678, len: 28)
     }
 
     // MARK: - 隧道网络设置（与 Android Builder 参数对齐）
