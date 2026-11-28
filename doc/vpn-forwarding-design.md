@@ -28,6 +28,8 @@ App 流量 ── tun ──> libtun2socks(用户态TCP栈) ── SOCKS5 ──
 
 tun2socks 侧的 lwip 内网参数必须与 Builder 一致：`--netif-ipaddr 10.10.10.2 --netif-netmask 255.255.255.0`，经 JNI `Tun2Socks.run(tunFd, mtu, netifIp, netifMask, socksAddr, udpgwAddr)` 传入（`src/mobile/android/app/src/main/cpp/tun2socks_jni.c`）。
 
+JNI 用自带 handler 替代 badvpn 原版 `lwip_init_job_hadler`：原版把监听 pcb 硬绑 `"ho0"`，而 lwIP `netif_num` 文件静态跨 run 递增，同进程第二次启动网卡变 `ho1` → `netif_is_named` 永不命中 → pretend_tcp 对所有 SYN 回 RST（UDP 走 udpgw 不受影响）。自带 handler 在 `netif_add` 后立即把 `the_netif.num` 重编号为 0（此刻尚无 pcb 引用，安全）。另注意 `libtun2socks.so` 为预编译产物：改 cpp 必须先 `script/build-tun2socks.sh` 再 `script/android-build.sh`，后者不重编 C。
+
 ## 3. 通道 API（双端同面）
 
 ### 3.1 MethodChannel `proxy_scan/vpn`（Flutter → 原生）
@@ -73,7 +75,7 @@ idle ──start──> preparing ──授权通过──> running ──stop�
 
 | 方法 | 参数 | 返回 | 错误码 | 说明 |
 |---|---|---|---|---|
-| `caStatus` | - | `{supported: bool, installed: bool?, subject?: String, fingerprintSha256?: String}` | `CA_INTERNAL` | Android 枚举 `AndroidCAStore`；`installed=null` 表示平台无法枚举（iOS） |
+| `caStatus` | - | `{supported: bool, installed: bool?, subject?: String, fingerprintSha256?: String, matchType?: String}` | `CA_INTERNAL` | Android 枚举 `AndroidCAStore`；`installed=null` 表示平台无法枚举（iOS）；`matchType`=`fingerprint`（与本机记录指纹精确匹配）/ `subject`（仅名称兜底，未必属于当前 Burp，UI 须提供重新获取安装入口） |
 | `installCa` | `{bytes: Uint8List, name: String}` | `{state: "launched"｜"saved"｜"shared", fileName?: String}` | `CA_INVALID_CERT` / `CA_UNSUPPORTED` / `CA_STORAGE_FAILED` / `CA_INTERNAL` | 立即返回，不挂起等待系统 UI；结果由 App resume 后 `caStatus` 复检 |
 | `openAppSettings` | - | `{ok: bool}` | - | 应用详情设置页（相机权限引导） |
 | `openSecuritySettings` | - | `{ok: bool}` | - | Android 安全设置；iOS 无对应入口返回 false |

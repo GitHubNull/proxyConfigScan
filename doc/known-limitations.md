@@ -16,7 +16,7 @@
 
 | 限制 | 定性 | 说明 |
 |---|---|---|
-| Android 11+ 无法一键静默安装用户 CA | 平台限制 | 系统禁止应用携带证书数据直接调用安装器（`KeyChain.createInstallIntent` 被限制，Reqable 非 root 同样只能下载后手动安装）。App 已做到自动获取 + 保存到 `Download/BurpSuite-CA.cer` + 跳转安全设置 + 回 App 指纹复检，最终确认必须在系统 UI 完成 |
+| Android 11+ 无法一键静默安装用户 CA | 平台限制 | 系统禁止应用携带证书数据直接调用安装器（`KeyChain.createInstallIntent` 被限制，Reqable 非 root 同样只能下载后手动安装）。App 已做到自动获取 + 保存到 `Download/BurpSuite-CA.cer` + 跳转安全设置 + 回 App 指纹复检，最终确认必须在系统 UI 完成。注：部分设备 MediaStore 落盘名被系统追加成 `BurpSuite-CA.cer.crt`（2026-11-28 Pixel 2 实测），选择器里按此名找，功能无碍 |
 | 用户 CA 不被部分被测 App 信任 | 被测 App 侧限制 | targetSdk 24+ 且未配置 `networkSecurityConfig` 的应用默认不信任用户 CA；浏览器通常可用。免 root 无解，需在被测 App 侧处理 |
 | 不支持 root / 系统证书 | 设计如此 | 定位免 root 用户证书；不做写入系统信任库、不自动点击系统页面 |
 | 非 Burp 代理或被关闭内建端点时取不到 CA | 设计如此 | 证书仅从 `http://burp/cert`、`http://burpsuite/cert` 获取；失败文案明确，保留 build-run.md 的手动导入兜底 |
@@ -37,7 +37,7 @@
 |---|---|---|
 | ColorOS 后台冻结 | 平台限制 | 一加/OPPO 需在系统设置允许本 App 后台运行并关闭电池优化，否则灭屏后连接中断 |
 | ColorOS 拦截应用 logcat | 平台限制（已缓解） | untrusted_app 日志不进 logcat；引擎关键事件落盘 `files/vpn-engine.log`，debug 包用 `adb shell run-as com.proxyscan.proxy_config_scan cat files/vpn-engine.log` 读取 |
-| ColorOS 上 `VpnService.protect()` 不可靠 | 平台限制（已缓解） | 离主线程调用返回 false 或抛 @UiThread 异常（即便切主线程也可能返回 false）；protect 降级为尽力调用，防回环由 `addDisallowedApplication(self)` 兜底（内核级路由排除，与 protect 无关） |
+| `VpnService.protect()` 不可靠（ColorOS 及原生 Android 11 均观察到） | 平台限制（已缓解） | 一加 ColorOS 离主线程调用返回 false 或抛 @UiThread 异常（即便切主线程也可能 false）；Pixel 2 原生 Android 11 上恒 false（含环回，2026-11-28 实测）。protect 降级为尽力调用，防回环由 `addDisallowedApplication(self)` 兜底（内核级路由排除，与 protect 无关） |
 | USB 安装大 APK 易掉线 | 平台限制（已缓解） | 用 `--split-per-abi` 出小包 + `script/adb-install.sh` 自动重试 |
 
 ## 其他
