@@ -39,6 +39,7 @@ final class Socks5Bridge {
     var udpFd: Int32 = -1
     var running = false
     private let queue = DispatchQueue(label: "proxyscan.socks5.accept", qos: .utility)
+    private let queue6 = DispatchQueue(label: "proxyscan.socks5.accept6", qos: .utility)
 
     init(upstream: (String, Int), onSuccess: @escaping () -> Void, onFailure: @escaping (String) -> Void) {
         self.upstream = upstream
@@ -100,7 +101,7 @@ final class Socks5Bridge {
             }
             if bind6 == 0, listen(fd6, 128) == 0 {
                 listenFd6 = fd6
-                queue.async { self.acceptLoop(fd6) }
+                queue6.async { self.acceptLoop(fd6) }
                 ProbeLog.log("bridge: 监听 [::1]:\(ProxyScanPorts.socks5) fd=\(fd6)")
             } else {
                 ProbeLog.log("bridge: [::1]:\(ProxyScanPorts.socks5) bind/listen 失败 errno=\(errno)")
