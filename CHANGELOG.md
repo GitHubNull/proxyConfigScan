@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.3.0] - 2026-11-28
+
+iOS 端 VPN 转发全链路真机验通（iPhone 7 / iOS 15.8.4 越狱 + TrollStore 侧载）：扫码 → 启动代理 → Safari HTTPS 整页经 Burp 抓包，并发 40/40 全通。
+
+### Added
+- iOS PacketTunnel 落地：hev-socks5-tunnel 经 socketpair 桥接 packetFlow；本地 SOCKS5 桥双栈监听 127.0.0.1 与 [::1]（provider 进程内 v4-mapped 回环被内核拒 errno 49，hev 指向 ::1 真 v6 回环）；隧道内 DNS 转发 223.5.5.5（poll 限时 5s + 并发上限 24）
+- 扩展与 Runner 共享状态改 App Group 容器 plist 文件直写（TrollStore/侧载签名下 UserDefaults 跨进程写不落盘）；运行态 UI 以 NEVPNStatus 为事实源
+- Android 端测试交接文档 `doc/handover-android-testing.md`（面向接手测试的 AI 代理，自包含环境/任务/坑/禁区）
+
+### Fixed
+- iOS 页面只加载第一个资源：hev↔packetFlow 双向泵与桥 accept/单连接/relay 全部改专用 Thread（GCD 全局池 64 上限被长驻任务占满，accept/握手饿死），socketpair 收发缓冲调至 1MB（hev netif_output 为阻塞 writev，缓冲满冻结整个 hev 事件循环）；桥 relay 错误路径双侧 shutdown，修复 RST 后 group.wait 永挂的线程/fd 泄漏
+- iOS 不设 NEDNSSettings 时系统丢弃 Wi-Fi resolver 致全设备解析失败：显式下发 223.5.5.5 进隧道
+- Android 同进程二次启动 VPN 全 TCP RST：自带 lwip init handler 重编号 netif.num=0（静态递增与监听硬绑 "ho0" 冲突）
+- Android 停止 VPN 后服务吊命：ACTION_STOP 补 stopSelf()
+- Android CA 检测区分指纹精确/名称兜底：陈旧 Burp CA 给出重新安装入口
+- Android 状态栏通知图标显示为实心方块：换专用透明底白图形小图标（系统只取 alpha 蒙版着色）
+- 构建：AGP 9.1.0→9.1.1（CI Flutter 稳定版抬最低要求）
+
 ## [0.2.1] - 2026-11-28
 
 ### Fixed
