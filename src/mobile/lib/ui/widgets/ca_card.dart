@@ -85,8 +85,17 @@ class CaCard extends ConsumerWidget {
       ];
     }
     if (status?.installed == true) {
+      final fuzzy = status?.matchType == 'subject';
       return [
         Text('已安装：${status?.subject ?? 'Burp CA'}'),
+        if (fuzzy)
+          const Padding(
+            padding: EdgeInsets.only(top: 4),
+            child: Text(
+              '证书按名称匹配自本机已有 CA，未必属于当前 Burp；若 HTTPS 仍报证书错误，请重新获取安装。',
+              style: TextStyle(fontSize: 13, color: Colors.orange),
+            ),
+          ),
         if (status?.fingerprintSha256 != null)
           ExpansionTile(
             tilePadding: EdgeInsets.zero,
@@ -104,9 +113,19 @@ class CaCard extends ConsumerWidget {
           ),
         Align(
           alignment: Alignment.centerRight,
-          child: TextButton(
-            onPressed: notifier.refresh,
-            child: const Text('重新检测'),
+          child: Wrap(
+            spacing: 8,
+            children: [
+              if (fuzzy && target != null)
+                TextButton(
+                  onPressed: () => _confirmAndInstall(context, ref, target),
+                  child: const Text('重新获取安装'),
+                ),
+              TextButton(
+                onPressed: notifier.refresh,
+                child: const Text('重新检测'),
+              ),
+            ],
           ),
         ),
       ];

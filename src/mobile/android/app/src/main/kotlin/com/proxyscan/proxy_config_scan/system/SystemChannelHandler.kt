@@ -89,6 +89,7 @@ class SystemChannelHandler(
                 var subject: String? = null
                 var fingerprint: String? = null
                 var installed = false
+                var matchType: String? = null
                 var subjectFallback: X509Certificate? = null
                 val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
                 val aliases = store.aliases()
@@ -102,6 +103,7 @@ class SystemChannelHandler(
                     val sha256 = sha256Hex(cert.encoded)
                     if (expected != null && sha256.equals(expected, ignoreCase = true)) {
                         installed = true
+                        matchType = "fingerprint"
                         subject = cert.subjectDN.name
                         fingerprint = sha256
                         break
@@ -114,6 +116,7 @@ class SystemChannelHandler(
                 }
                 if (!installed && subjectFallback != null) {
                     installed = true
+                    matchType = "subject"
                     subject = subjectFallback.subjectDN.name
                     fingerprint = sha256Hex(subjectFallback.encoded)
                 }
@@ -124,6 +127,7 @@ class SystemChannelHandler(
                         "installed" to installed,
                         "subject" to subject,
                         "fingerprintSha256" to fingerprint,
+                        "matchType" to matchType,
                     ),
                 )
             } catch (e: Exception) {

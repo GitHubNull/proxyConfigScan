@@ -7,12 +7,17 @@ class CaStatus {
     this.installed,
     this.subject,
     this.fingerprintSha256,
+    this.matchType,
   });
 
   final bool supported;
   final bool? installed;
   final String? subject;
   final String? fingerprintSha256;
+
+  /// `fingerprint`：与本机记录的指纹精确匹配；`subject`：仅按名称兜底匹配，
+  /// 证书未必属于当前 Burp（可能是历史遗留），应允许重新获取安装。
+  final String? matchType;
 }
 
 /// 安装动作的原生结果：`launched`（已弹系统安装器）/ `saved` / `shared`。
@@ -51,6 +56,7 @@ class SystemChannel {
         installed: raw['installed'] as bool?,
         subject: raw['subject'] as String?,
         fingerprintSha256: raw['fingerprintSha256'] as String?,
+        matchType: raw['matchType'] as String?,
       );
     } on PlatformException catch (e) {
       throw CaException(e.code, e.message ?? '证书状态查询失败');
