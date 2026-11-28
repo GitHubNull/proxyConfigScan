@@ -31,10 +31,16 @@ Burp 加载后在标签栏新增 **ProxyScan QR** 页签，**零配置**出码�
 2. `exportUserOptionsAsJson` 在本机 Burp（Community 2026）实测拿不到监听器——
    Burp 2023.9+ 代理监听器移到 project options，且磁盘 `~/.BurpSuite/UserConfig*.json`
    不含监听器段（运行期不落盘）；
-3. **主路径（用户提出）**：扫系统实际监听端口 → 反查进程命令行含 `burpsuite` 确认 →
-   得到真实绑定地址端口。Linux 走 `/proc/net/tcp{,6}`（LISTEN 态）+ `/proc/<pid>/fd`
-   socket inode 精确归属（同用户无需 root）；其他平台回退 `netstat -ano` 按 pid 过滤。
-   已在真机 Burp 上预验：`::ffff:127.0.0.1:8181` 等监听项可按 inode 精确归属到 Burp 进程。
+3. **主路径（用户提出）**：扫系统实际监听端口 → 反查所属进程 → 得到真实绑定地址端口。
+   pid 来源分两层：插件所在 JVM 自身 pid（`ProcessHandle.current()`，主——扩展加载在 Burp
+   进程内，监听 socket 必属该进程），再加命令行或镜像路径含 `burpsuite` 的进程（辅，覆盖
+   安装版 `BurpSuite*.exe` 与同机多实例）。
+   **Windows 必需当前 pid 方案**：JDK 17/21 在 Windows 上 `ProcessHandle.Info.commandLine()`
+   恒为空，且 `java -jar burpsuite_*.jar` 启动时 `command()` 只是 `java.exe` 路径，
+   仅按命令行特征匹配会找不到 Burp（v0.2.0 实测缺陷）。
+   Linux 走 `/proc/net/tcp{,6}`（LISTEN 态）+ `/proc/<pid>/fd` socket inode 精确归属
+   （同用户无需 root）；其他平台回退 `netstat -ano` 按 pid 过滤，解析兼容 Windows 的
+   IPv6 方括号形态（`[::]` → 全部接口、`[::1]` → 回环）。
 4. 兜底路径仍是配置导出 API（project→user、按路径→全量四组合，两种 JSON 形态容错）。
 
 ## 依赖与构建
@@ -54,6 +60,9 @@ Burp 加载后在标签栏新增 **ProxyScan QR** 页签，**零配置**出码�
 ## 测试
 
 `QrCodeGeneratorTest` 4 项：PNG 魔数/结构、生成→zxing 解码回读 roundtrip、空 URI 拒绝、尺寸越界拒绝。
+`BurpProcessScannerTest` 8 项：/proc 十六进制解码与 inode 归属、netstat 行过滤、IPv6 方括号归一化、
+候选 pid 必含宿主进程、开真实 `ServerSocket` 的端到端反查（Windows netstat / Linux proc 双路径）。
+`ProxyListenerDetectorTest` 6 项：导出 JSON 两种形态解析与回环判定。
 
 ## Burp 侧加载
 

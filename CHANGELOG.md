@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1] - 2026-11-28
+
+### Fixed
+- Burp 插件在 Windows 上读不到监听器：Windows JDK 17/21 的 `ProcessHandle.Info.commandLine()` 恒为空，`java -jar burpsuite_*.jar` 启动时镜像路径也不含 burpsuite，仅按命令行特征找 Burp 进程必然失败。改为以插件宿主进程 pid 为主反查 netstat，命令行/镜像路径特征降为多实例补充
+- Burp 插件 netstat 解析不识别 Windows IPv6 方括号地址（`[::]`/`[::1]`）：绑定全部接口时不会替换本机局域网 IP、回环监听不出改绑指引。现先归一化地址再判定
+- Burp 插件 netstat 调用稳健化：Windows 走 `System32` 绝对路径、15s 超时、显式 ASCII 解码；反查失败日志改为带实际 pid 的可诊断信息
+
 ## [0.2.0] - 2026-11-07
 
 ### Added

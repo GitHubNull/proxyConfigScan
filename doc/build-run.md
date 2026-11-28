@@ -31,7 +31,7 @@ script/adb-install.sh                    # 按设备 ABI 装包（自动重试�
 script/gen-test-qr.sh 192.168.x.x 8080
 
 # Burp 插件
-script/burp-plugin-build.sh package      # 产出 target/burp-proxy-qr-plugin-0.1.0.jar
+script/burp-plugin-build.sh package      # 产出 target/burp-proxy-qr-plugin-0.2.1.jar
 ```
 
 ## 端到端运行（M2 起）

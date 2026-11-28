@@ -1,7 +1,12 @@
 package com.proxyscan.burp;
 
+import burp.api.montoya.logging.Logging;
 import org.junit.jupiter.api.Test;
 
+import java.io.IOException;
+import java.lang.reflect.Proxy;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.util.List;
 import java.util.Map;
 
@@ -56,6 +61,39 @@ class BurpProcessScannerTest {
         assertNull(BurpProcessScanner.parseNetstatLine(
                 "  TCP    127.0.0.1:8080         127.0.0.1:5555         ESTABLISHED     7680", burp));
         assertNull(BurpProcessScanner.parseNetstatLine("  Proto  Local Address          Foreign Address        State           PID", burp));
+    }
+
+    @Test
+    void netstat方括号IPv6地址归一化() {
+        List<Long> burp = List.of(7680L);
+        ProxyListenerDetector.Listener any = BurpProcessScanner.parseNetstatLine(
+                "  TCP    [::]:8080              [::]:0                 LISTENING       7680", burp);
+        assertEquals("::", any.address());
+        assertEquals(8080, any.port());
+        assertTrue(any.isAnyInterface());
+
+        ProxyListenerDetector.Listener loopback = BurpProcessScanner.parseNetstatLine(
+                "  TCP    [::1]:8081             [::]:0                 LISTENING       7680", burp);
+        assertEquals("::1", loopback.address());
+        assertTrue(loopback.isLoopback());
+    }
+
+    @Test
+    void 进程候选必含插件宿主进程() {
+        // Windows 上 ProcessHandle.commandLine 恒空，旧实现返回空表；本条是 Windows 回归防线
+        assertTrue(BurpProcessScanner.findBurpPids().contains(ProcessHandle.current().pid()));
+    }
+
+    @Test
+    void 端到端反查本进程监听端口() throws IOException {
+        Logging noop = (Logging) Proxy.newProxyInstance(
+                Logging.class.getClassLoader(), new Class<?>[]{Logging.class}, (proxy, method, args) -> null);
+        try (ServerSocket listener = new ServerSocket(0, 8, InetAddress.getLoopbackAddress())) {
+            int port = listener.getLocalPort();
+            List<ProxyListenerDetector.Listener> found = new BurpProcessScanner(noop).scan();
+            assertTrue(found.stream().anyMatch(l -> l.port() == port),
+                    "反查应包含本进程监听的 " + port + "，实际：" + found);
+        }
     }
 
     @Test
