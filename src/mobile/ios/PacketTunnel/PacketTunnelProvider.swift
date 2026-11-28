@@ -1,6 +1,7 @@
 import os.log
 import NetworkExtension
 import Foundation
+import SystemConfiguration
 
 /// VPN 转发编排与状态机（iOS 侧，与 Android VpnEngine 同条款；doc/vpn-forwarding-design.md §9）。
 /// 状态/统计写 App Group，Runner 轮询后经 EventChannel 推 Dart（双端事件面一致）。
@@ -316,11 +317,27 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         let ipv4 = NEIPv4Settings(addresses: ["10.10.10.2"], subnetMasks: ["255.255.255.0"])
         ipv4.includedRoutes = [NEIPv4Route.default()]
         settings.ipv4Settings = ipv4
-        // 刻意不设 NEDNSSettings：DNS 走系统解析器经 Wi-Fi 直连（LAN 路由不进隧道）。
-        // provider 进程 NECP socket 上 SO_RCVTIMEO 不生效，隧道内 DNS 转发会永久阻塞
-        // GCD 线程池（实测单次页面加载 174 查询仅 13 成功、且零失败日志，随后 bridge 停摆）。
+        // 必须显式给 DNS：默认路由被隧道接管后 iOS 会丢弃 Wi-Fi resolver（实测 resolver #1
+        // 无 nameserver、全部解析 EAI_NONAME）。指向系统当前 DNS（Wi-Fi DHCP 下发，通常为
+        // 路由器）→ 查询按 LAN 子网路由经 Wi-Fi 直连，不进隧道。
+        let dns = currentSystemDnsServers()
+        settings.dnsSettings = NEDNSSettings(servers: dns.isEmpty ? ["223.5.5.5"] : dns)
+        ProbeLog.log("tunnel: DNS=\(dns.isEmpty ? ["223.5.5.5(fallback)"] : dns)")
         settings.mtu = 1500
         return settings
+    }
+
+    /// 系统当前 DNS（State:/Network/Global/DNS）；NEDNSSettings 不接受带 %scope 的 v6 地址。
+    private func currentSystemDnsServers() -> [String] {
+        guard let store = SCDynamicStoreCreate(nil, "proxyscan" as CFString, nil, nil),
+              let dict = SCDynamicStoreCopyValue(store, "State:/Network/Global/DNS" as CFString) as? [String: Any],
+              let addrs = dict["ServerAddresses"] as? [String] else { return [] }
+        let cleaned = addrs.map { s -> String in
+            guard let pct = s.firstIndex(of: "%") else { return s }
+            return String(s[..<pct])
+        }.filter { !$0.isEmpty }
+        let nonLinkLocal = cleaned.filter { !$0.lowercased().hasPrefix("fe80:") }
+        return nonLinkLocal.isEmpty ? cleaned : nonLinkLocal
     }
 
     // MARK: - 统计帧（1s，写共享区由 Runner 转发）

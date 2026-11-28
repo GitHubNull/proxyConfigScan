@@ -102,7 +102,7 @@ idle ──start──> preparing ──授权通过──> running ──stop�
 
 - Android：tun2socks `--udpgw-remote-server-addr 127.0.0.1:7300 --udpgw-transparent-dns`；badvpn 的 udpgw 走 **TCP** 且帧封装为 PacketProto（2B **小端**长度 + 载荷，badvpn 协议全小端；BAddr 端口为网络字节序直通），载荷 = `udpgw_header`(1B flags + 2B conid) + 地址(IPv4 4B IP + 2B 端口) + payload；flags：KEEPALIVE=1 / DNS=4 / IPV6=8。`DnsForwarder` 为 TCP 服务器：KEEPALIVE 原样回显；仅放行目标端口 53，payload 经 protected UDP 发 223.5.5.5:53，响应按原 conid/原始地址回填；其余 UDP 丢弃并 `udpDropped++`；多查询并发线程 + 写口加锁防帧交错。
 - 注意：tun2socks 会把 udpgw 目标（127.0.0.1:7300）也作为普通目标走 SOCKS CONNECT，本地桥对**环回目标一律本机直连**，不经上游代理。
-- iOS：**不设 DNS 覆盖**（无 NEDNSSettings）——DNS 走系统解析器经 Wi-Fi 直连解析（LAN 路由，不进隧道；隧道内转发在并发下不可靠，见 §9.3-2）。隧道的 UDP 面仅承接 hev 的 SOCKS5 UDP ASSOCIATE：放行 53、poll 限时转发、其余丢弃计数。
+- iOS：**NEDNSSettings 指向系统当前 DNS**（启动时读 `State:/Network/Global/DNS`，即 Wi-Fi DHCP 下发的路由器地址；读不到回落 223.5.5.5）——查询按 LAN 子网路由经 Wi-Fi 直连解析，不进隧道。不设 NEDNSSettings 时 iOS 在默认路由被隧道接管后会丢弃 Wi-Fi resolver（实测 resolver #1 无 nameserver、全部解析失败），故必须显式下发。隧道的 UDP 面仅承接 hev 的 SOCKS5 UDP ASSOCIATE：放行 53、poll 限时转发、其余丢弃计数。
 
 ## 6. 前台服务（Android，targetSdk 36 合规）
 
@@ -159,9 +159,12 @@ idle ──start──> preparing ──授权通过──> running ──stop�
    Swift 桥实现 UDP ASSOCIATE：仅放行目标端口 53、转发等待用 poll 限时（NECP 托管 socket 上
    `SO_RCVTIMEO` 不生效，recv 会永久阻塞）、clientFd EOF 时退出防僵尸；其余 UDP 丢弃
    `udpDropped++`。Android 的 PacketProto/udpgw 帧格式**不适用** iOS 侧。
-   **iOS 隧道不设 DNS 覆盖**（无 NEDNSSettings）：DNS 由系统解析器经 Wi-Fi 直连解析、查询
-   不进隧道——实测隧道内转发在页面加载并发下近乎全灭（174 查询仅 13 成功且零超时日志，
-   随后 GCD 线程池耗尽、bridge 停摆），2026-11-28 定案。Android 侧 DNS 仍走隧道内 DnsForwarder。
+   **iOS DNS 覆盖**：NEDNSSettings 必须显式设置并指向系统当前 DNS（`State:/Network/Global/DNS`，
+   即 Wi-Fi DHCP 下发的路由器地址，实测 192.168.31.1）——查询走 LAN 子网路由经 Wi-Fi 直连，
+   不进隧道。两种验证过的失败模式：①隧道内转发（v13 及之前）在页面加载并发下近乎全灭
+   （174 查询仅 13 成功且零超时日志，随后 GCD 线程池耗尽、bridge 停摆）；②完全不设
+   NEDNSSettings（v14）时 iOS 丢弃 Wi-Fi resolver，全设备域名解析失败。UDP ASSOCIATE
+   保留作应用硬编码 DNS（如 8.8.8.8）的兜底：仅放行 53、poll 限时转发、clientFd EOF 退出防僵尸。
 3. **上游下发**：Runner 侧 `NEVPNManager` 保存配置（`serverAddress` 存 `host:port`），
    `startVPNTunnel(options:)` 传参；extension 从 `options`/protocol 读取。
 4. **状态回传**：extension 与 container 经 App Group **容器内 plist 文件**共享状态/统计
