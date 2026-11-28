@@ -18,7 +18,7 @@ App TCP → VpnService tun fd → libtun2socks → 127.0.0.1:10808 本地 SOCKS5
 - **当前版本**：pubspec `0.2.1+3`。
 - **明确未覆盖（本次测试要补的面）**：
   1. **并发页面加载压力回归**——iOS 曾出"页面只加载第一个资源"缺陷（iOS 专有根因：GCD 线程池+hev 阻塞写），Android 实现不同（Kotlin 线程），从未做过同规模并发回归，**必须实测证明**；
-  2. **一加 15（Android 16）与 Pixel 4（Android 11）未跑过本 App 全链路**（历史验证均在一加 7T；2026-11-28 已在 Pixel 2 walleye 补齐全链路，Pixel 4/一加 15 仍未跑）；
+  2. **Pixel 4（Android 11）未跑过本 App 全链路**（历史验证均在一加 7T；2026-11-28 已在 Pixel 2 walleye 补齐全链路）；
   3. 长稳（锁屏/后台）、切网场景未测。
 
 ## 3. 环境与设备
@@ -36,17 +36,17 @@ App TCP → VpnService tun fd → libtun2socks → 127.0.0.1:10808 本地 SOCKS5
 - Burp CONNECT 语义：**先连目标才回 200，靶不可达=挂起无响应**——别误判隧道坏；测试只用保证可达的域名。
 - 本机局域网 IP 2026-11 为 192.168.31.94（动态分配，用时 `ip addr` 重查）。
 
-### 3.3 测试设备（三台，以 `adb devices -l` 实测为准，序列号↔机型会漂移）
+### 3.3 测试设备（以 `adb devices -l` 实测为准，序列号↔机型会漂移）
 
 | 设备 | 系统 | 连接 | 备注 |
 |---|---|---|---|
-| 一加 15（PLK110） | Android 16 / ColorOS | USB（厂商 ID 22d9） | 本 App 未测过 |
-| 一加 7T（HD1900） | Android 11 | LAN `192.168.31.37:5555` 或 USB | 历史验收机 |
+| 一加 7T（HD1900） | Android 11 / ColorOS | LAN `192.168.31.37:5555` 或 USB | 历史验收机，ColorOS 坑见 §6.1 |
 | Pixel 2（walleye） | Android 11，已 root/Magisk | USB `HT82N1A01056` | **2026-11-28 已跑 T0–T7 全链路**（本表曾误记为 Pixel 4）；无 SIM，蜂窝切换子项无法执行 |
-| Pixel 4（flame） | Android 11，已 root/Magisk v31.1 | LAN `192.168.31.114:5555` 或 USB | 秒级 Doze：`settings put system screen_off_timeout 600000` + `input keyevent 224` + `wm dismiss-keyguard`；本 App 全链路未跑过 |
+| Pixel 4（flame） | Android 11，已 root/Magisk v31.1 | LAN `192.168.31.114:5555` 或 USB | 秒级 Doze（§6.2）；本 App 全链路未跑过 |
 
-- LAN adb（`adb tcpip 5555`）**重启手机后失效**，需插 USB 重开。
-- 两台 ColorOS 机的特性坑见 §6；Pixel 4 的 root/su 授权坑（Magisk 超级用户页手动给 Shell 授权）见记忆条目。
+> **一加 15（PLK110，Android 16）是用户的生产生活主机，不是测试机**——本项目任何测试都不要用它、不要往上面装包（2026-11-28 用户明确）。
+
+- LAN adb（`adb tcpip 5555`）**重启手机后失效**，需插 USB 重开；一加 7T 的「无线调试」开关不兼容经典 tcpip（5555 拒绝、mDNS 发现不到），只能插 USB 跑 `adb tcpip 5555`。
 
 ## 4. 构建与安装
 
@@ -90,7 +90,7 @@ script/android-build.sh build release     # split-per-abi 三包；debug 同理
 - 然后浏览器访问 `https://cn.bing.com/`。
 - 判据：无证书警告、页面完整、Burp 可见 HTTPS 请求（CONNECT + 解密后明文）。
 - 注意：**删证书重测前必须 `am force-stop`**（进程内信任缓存）；**被抓目标 App（如 Chrome）装 CA 后也要 force-stop 重启**才信任（Conscrypt 启动时载信任锚）。
-- Android 14+（一加 15）系统禁止程序化直装 CA，最终确认必须系统 UI 手动——平台限制，非缺陷。
+- Android 14+ 系统禁止程序化直装 CA、最终确认必须系统 UI 手动——平台限制，非缺陷（当前两台测试机均为 Android 11 不受此限；未来换高版本机器时适用）。
 
 ### T5 并发页面加载回归（核心新增项）
 - 目的：证明 Android 版不存在 iOS 那种"已建隧道连接停收数据"缺陷。
@@ -113,21 +113,41 @@ script/android-build.sh build release     # split-per-abi 三包；debug 同理
 
 ## 6. 已知坑速查（详表见 [known-limitations.md](known-limitations.md)）
 
+### 6.1 ColorOS（一加 7T）
+
+- **拦应用 logcat**：untrusted_app 的 `Log.*` 完全不进 logcat 主 buffer（`logcat --pid=<app>` 只剩系统标签；crash buffer 正常）。排障别指望 logcat——引擎关键事件已落盘 `files/vpn-engine.log`，debug 包用 `adb shell run-as com.proxyscan.proxy_config_scan cat files/vpn-engine.log` 读。
+- **`VpnService.protect()` 不可靠**：工作线程调用返回 false 或抛 @UiThread 异常，切主线程也可能 false。防回环已由 `addDisallowedApplication(自身)` 兜底（uid 级路由排除，内核强制），**勿改回依赖 protect**。
+- **后台冻结/灭屏断连**：状态页有「关闭电池优化」引导卡片（跳系统设置）；未加白名单时灭屏断连属平台限制，登记不算缺陷。
+- **USB 装大包易掉线**：用 split-per-abi 小包 + `script/adb-install.sh` 自动重试；装完校验前掉线先怀疑线材。
+
+### 6.2 Pixel 4（flame）专属
+
+- **秒级 Doze**：闲置立即回 Doze（截屏全黑、`mWakefulness=Dozing`），AOD 上滑只展开通知栏且焦点卡死。稳定化：`settings put system screen_off_timeout 600000` + `settings put secure doze_always_on 0`，再 `input keyevent 224` 唤醒 + `wm dismiss-keyguard`（无锁屏密码时直接解锁）。
+- **Magisk su 授权**：adb shell 的 `su` 默认被瞬时拒绝（logcat 报 `request rejected (2000)`，无弹窗）——须在 Magisk 超级用户页给 Shell(com.android.shell) 与目标 App 各勾一次授权。
+- LAN `192.168.31.114:5555`（重启失效，插 USB `adb tcpip 5555` 重开）。
+
+### 6.3 adb / UI 驱动通用
+
+- **序列号↔机型漂移**：每次会话以 `adb devices -l` 的 product/model 为准，勿凭记忆钉死。连接异常时 `adb kill-server && adb start-server` → `lsusb` 查厂商 ID（2a70/22d9/05c6/18d1 均在规则内）→ `dmesg | tail` 确认枚举。
+- **装包后旧进程存活**：`install -r` 后 `am start` 可能投递给仍在运行的旧进程（验收的是旧代码）——装完先 `am force-stop <pkg>` 再 start。
+- **CA 相关两次 force-stop**：删证书重测前必须 force-stop（App 进程内信任缓存，否则页面保持"已安装"）；被抓目标 App（Chrome 等）装 CA 后也必须 force-stop 重启才信任（Conscrypt 进程启动时载信任锚）。
+- **`input text` 含 `&` 静默截断**：单引号只被本机 shell 消费，设备端 `&` 被当后台符。正解双层引号：`adb shell "input text 'a&b'"`。
+- **键盘收起后对话框移位**：`input text` 后软键盘把对话框顶到下排，`keyevent 4` 收键盘后按钮回到上排——收键盘后**重新截屏取坐标**再 tap；盲点旧坐标会点到空白处 dismissed 且无任何报错。
+- **坐标换算**：Read 展示图有缩放（一加 7T 1080×2400→900×2000 即 ×1.2；Pixel 4 1080×2280→约 947×2000 即 ×1.14）——tap 前用 `ffprobe` 拿截屏真实分辨率换算；页面状态不同按钮纵向位置会变，**每次 tap 前重新截屏**。
+- **通知栏展开吞掉所有 tap**（dump 里出现 `content-desc="Android 系统通知..."` 即是）：先 `cmd statusbar collapse`，点之前 `dumpsys window | grep mCurrentFocus` 确认目标 App 在前台。
+- **Flutter UI dump**：`uiautomator dump` 的语义标签在 `content-desc`，换行编码为 `&#10;`（如 `已连接，抓包中&#10;运行时长&#10;00:10…`）；dump → pull → grep 取 `bounds` 算 tap 中心点，既能读状态也能定位。
+- **断连/崩溃回归断言三件套**：操作前后 `pidof <pkg>` 相同；`logcat -d | grep -acE 'FATAL|fdsan'` 为 0（**必须加 `-a`**，含转义序列的日志不加会被当二进制处理误判 0 计数）；`logcat -s <Tag>:*` 看到状态流转。
+- **设备无 sqlite3**：`adb exec-out "run-as <pkg> cat databases/<名>.db" > /tmp/x.db` 导出本机查（别用 run-as 包 `sh -c`，引号嵌套易踩语法错误）。
+- **adb shell 网络即在 VPN 内**：VPN 开启时 adb shell（uid 2000 落在 VPN uid 范围）里的 curl 自动走隧道，可免 UI 触发流量；`curl --socks5 127.0.0.1:10808` 可单测本地桥。
+- **exported=false 服务起不了**：`am startservice` 报 "Requires permission not exported"——非导出组件只能靠 App UI 触发，步骤交用户。
+- **设备无 curl/openssl 时**：用自编译 Go 探针（自定义 resolver 显式拨 223.5.5.5:53；纯 Go resolver 在 Android 读 /etc/resolv.conf 会指 ::1 失败）。
+
+### 6.4 构建/引擎层
+
 | 坑 | 对策 |
 |---|---|
-| ColorOS 拦应用 logcat | 引擎事件落盘 `files/vpn-engine.log`，debug 包 `run-as` 读 |
-| ColorOS `protect()` 不可靠 | 已由 `addDisallowedApplication(自身)` 兜底，勿改回依赖 protect |
-| adb 装完旧进程存活 | 装后 `am force-stop` 再 start |
-| CA 删后检测仍"已安装" | 进程内信任缓存，`am force-stop` 冷启动复检 |
-| `input text` 含 `&` 截断 | 双层引号：`adb shell "input text 'a&b'"` |
-| 键盘收起后对话框移位 | 收键盘后重新截屏取坐标再 tap |
-| Read 展示图有缩放 | tap 坐标按 `ffprobe`/实际分辨率换算 |
-| 通知栏展开吞掉所有 tap | `cmd statusbar collapse` 后再操作；点之前 `dumpsys window \| grep mCurrentFocus` 确认前台 |
-| USB 装大包掉线 | 用 split-per-abi 小包 + adb-install.sh 重试 |
-| 设备无 sqlite3 | `adb exec-out "run-as <pkg> cat ..."` 导出本机查 |
 | cpp 改了但行为没变 | `libtun2socks.so` 是预编译产物（jniLibs/），`android-build.sh` 不编 C——先 `script/build-tun2socks.sh` 再构建，核对 cpp<.so<APK 时间戳链 |
 | 同进程二次启动 VPN 全 TCP RST | 已修（2026-11-28，自带 init handler 重编号 netif.num=0，见 vpn-forwarding-design.md §2）；若复现先查是否用了旧 .so |
-| 设备无 curl/openssl | 用自编译 Go 探针（自定义 resolver 拨 223.5.5.5:53，纯 Go resolver 在 Android 读 /etc/resolv.conf 会指 ::1 失败） |
 
 ## 7. 缺陷处理与提交规程
 
