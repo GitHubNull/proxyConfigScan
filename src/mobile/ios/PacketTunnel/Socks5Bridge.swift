@@ -35,6 +35,7 @@ final class Socks5Bridge {
     private let failureHandler: (String) -> Void
 
     private var listenFd: Int32 = -1
+    private var listenFd6: Int32 = -1
     var udpFd: Int32 = -1
     var running = false
     private let queue = DispatchQueue(label: "proxyscan.socks5.accept", qos: .utility)
@@ -76,24 +77,59 @@ final class Socks5Bridge {
 
         listenFd = fd
         running = true
-        queue.async { self.acceptLoop() }
+        queue.async { self.acceptLoop(fd) }
         ProbeLog.log("bridge: 监听 127.0.0.1:\(ProxyScanPorts.socks5) fd=\(fd)")
+
+        // 探针 v6：同端口 [::1] 监听（验证 appex 内真 v6 回环；hev 若连 ::1 也复用此面）
+        let fd6 = socket(AF_INET6, SOCK_STREAM, 0)
+        if fd6 >= 0 {
+            var one6: Int32 = 1
+            setsockopt(fd6, SOL_SOCKET, SO_REUSEADDR, &one6, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd6, IPPROTO_IPV6, IPV6_V6ONLY, &one6, socklen_t(MemoryLayout<Int32>.size))
+            var addr6 = sockaddr_in6()
+            addr6.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            addr6.sin6_family = sa_family_t(AF_INET6)
+            addr6.sin6_port = in_port_t(ProxyScanPorts.socks5).bigEndian
+            withUnsafeMutableBytes(of: &addr6.sin6_addr) { raw in
+                raw.bindMemory(to: UInt8.self)[15] = 1
+            }
+            let bind6 = withUnsafePointer(to: &addr6) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(fd6, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            if bind6 == 0, listen(fd6, 128) == 0 {
+                listenFd6 = fd6
+                queue.async { self.acceptLoop(fd6) }
+                ProbeLog.log("bridge: 监听 [::1]:\(ProxyScanPorts.socks5) fd=\(fd6)")
+            } else {
+                ProbeLog.log("bridge: [::1]:\(ProxyScanPorts.socks5) bind/listen 失败 errno=\(errno)")
+                close(fd6)
+            }
+        } else {
+            ProbeLog.log("bridge: [::1] socket() 失败 errno=\(errno)")
+        }
     }
 
     func stop() {
         running = false
         ProbeLog.log("bridge: stop")
         if listenFd >= 0 { shutdown(listenFd, SHUT_RDWR); close(listenFd); listenFd = -1 }
+        if listenFd6 >= 0 { shutdown(listenFd6, SHUT_RDWR); close(listenFd6); listenFd6 = -1 }
         if udpFd >= 0 { close(udpFd); udpFd = -1 }
     }
 
     // MARK: - accept 循环
 
-    private func acceptLoop() {
+    private func acceptLoop(_ lfd: Int32) {
         while running {
-            var addr = sockaddr()
-            var len = socklen_t(MemoryLayout<sockaddr>.size)
-            let client = accept(listenFd, &addr, &len)
+            var storage = sockaddr_storage()
+            var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+            let client = withUnsafeMutablePointer(to: &storage) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    accept(lfd, $0, &len)
+                }
+            }
             if client < 0 { continue }
             os_log(.default, "[ProxyScan] 桥: accept 新客户端 fd=%d", client)
             ProbeLog.log("bridge: accept fd=\(client)")

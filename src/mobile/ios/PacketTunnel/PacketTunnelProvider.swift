@@ -149,6 +149,7 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         }
 
         runHevShapeSelfTest()
+        runLoopbackSelfTest()
 
         var uh = addrinfo()
         uh.ai_family = AF_INET
@@ -233,6 +234,71 @@ final class PacketTunnelProvider: NEPacketTunnelProvider {
         attempt("垃圾len阻塞", nonblock: false, flow: 0, scope: 0, len: 0)
         attempt("干净非阻塞", nonblock: true, flow: 0, scope: 0, len: 28)
         attempt("垃圾flow非阻塞", nonblock: true, flow: 0xDEADBEEF, scope: 0x12345678, len: 28)
+    }
+
+    /// 探针 v6：appex 进程内回环分叉（AF_INET 直连 / 真 v6 ::1 / v4-mapped 默认 V6ONLY）。
+    /// 记录 IPV6_V6ONLY 的 setsockopt 返回与 getsockopt 实际值——区分「NECP 强制 v6only」
+    /// 与「v4-mapped 回环在该进程上下文被拒」两种机理。
+    private func runLoopbackSelfTest() {
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        if fd >= 0 {
+            var sa = sockaddr_in()
+            sa.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            sa.sin_family = sa_family_t(AF_INET)
+            sa.sin_port = in_port_t(ProxyScanPorts.socks5).bigEndian
+            sa.sin_addr = in_addr(s_addr: INADDR_LOOPBACK.bigEndian)
+            let rc = withUnsafePointer(to: &sa) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            ProbeLog.log("looptest: AF_INET 127.0.0.1:\(ProxyScanPorts.socks5) connect rc=\(rc) errno=\(rc == 0 ? 0 : errno)")
+            close(fd)
+        } else {
+            ProbeLog.log("looptest: AF_INET socket() 失败 errno=\(errno)")
+        }
+
+        func attempt(_ name: String, v6only: Int32?, addr: (inout in6_addr) -> Void) {
+            let fd = socket(AF_INET6, SOCK_STREAM, 0)
+            guard fd >= 0 else {
+                ProbeLog.log("looptest: \(name) socket() 失败 errno=\(errno)")
+                return
+            }
+            var setRc: Int32 = -99
+            if let v = v6only {
+                var vv = v
+                setRc = setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &vv, socklen_t(MemoryLayout<Int32>.size))
+            }
+            var cur: Int32 = -1
+            var sl = socklen_t(MemoryLayout<Int32>.size)
+            _ = getsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &cur, &sl)
+            var sa = sockaddr_in6()
+            sa.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+            sa.sin6_family = sa_family_t(AF_INET6)
+            sa.sin6_port = in_port_t(ProxyScanPorts.socks5).bigEndian
+            addr(&sa.sin6_addr)
+            let rc = withUnsafePointer(to: &sa) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in6>.size))
+                }
+            }
+            ProbeLog.log("looptest: \(name) setV6ONLY rc=\(setRc) v6only=\(cur) connect rc=\(rc) errno=\(rc == 0 ? 0 : errno)")
+            close(fd)
+        }
+
+        func loop6(_ a: inout in6_addr) {
+            withUnsafeMutableBytes(of: &a) { raw in raw.bindMemory(to: UInt8.self)[15] = 1 }
+        }
+        func mapped(_ a: inout in6_addr) {
+            withUnsafeMutableBytes(of: &a) { raw in
+                let b = raw.bindMemory(to: UInt8.self)
+                b[10] = 0xff; b[11] = 0xff; b[12] = 127; b[15] = 1
+            }
+        }
+        attempt("::1 set0", v6only: 0, addr: loop6)
+        attempt("::1 set1", v6only: 1, addr: loop6)
+        attempt("v4mapped 默认", v6only: nil, addr: mapped)
+        attempt("v4mapped set0", v6only: 0, addr: mapped)
     }
 
     // MARK: - 隧道网络设置（与 Android Builder 参数对齐）
