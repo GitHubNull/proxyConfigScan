@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.4.0] - 2026-11-29
+
+iOS 证书安装改造：App 内一键拉起 Safari 触发系统描述文件下载，替代"分享面板存文件→文件中打开"的断链路径；iPhone 7 / iOS 15.8.4 真机全流程验通（Safari 允许 → 设置安装 → 完全信任 → HTTPS 经 Burp 抓包）。
+
+### Changed
+- iOS `installCa` 改起一次性 127.0.0.1 HTTP 服务（NWListener 限 loopback、`beginBackgroundTask` 保活、60s 未服务自动关闭），以 `application/x-x509-ca-cert` MIME 喂 Safari 直接触发"下载配置描述文件"系统流程；证书仍每次从当前 Burp 代理现取，不缓存
+- CA 卡片引导文案按平台区分：iOS 显示 Safari 允许 → 设置安装 → 证书信任设置完全信任三步；确认弹窗同步改浏览器下载口径
+- 删除 CA 状态机的 `shared` 阶段（分享面板投递路径废弃，无生产者）
+
 ## [0.3.0] - 2026-11-28
 
 iOS 端 VPN 转发全链路真机验通（iPhone 7 / iOS 15.8.4 越狱 + TrollStore 侧载）：扫码 → 启动代理 → Safari HTTPS 整页经 Burp 抓包，并发 40/40 全通。
