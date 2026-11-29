@@ -8,7 +8,6 @@ import UIKit
 /// 拉起 Safari 下载 .cer 触发系统描述文件流程，安装与完全信任由用户在设置中完成。
 final class SystemChannelHandler: NSObject {
     static let methodChannel = "proxy_scan/system"
-    private static let fileName = "BurpSuite-CA.cer"
     private static let minCertBytes = 64
     private static let maxCertBytes = 64 * 1024
 
@@ -81,6 +80,7 @@ final class SystemChannelHandler: NSObject {
 /// 一次性 loopback HTTP 服务：把 CA 证书以 x509 MIME 喂给 Safari 后即关闭。
 /// 打开 Safari 后 App 退到后台，靠 background task 换取完成本次响应的时间。
 private final class CertDownloadServer {
+    private static let fileName = "BurpSuite-CA.cer"
     private static let serveTimeout: TimeInterval = 60
 
     private let data: Data
@@ -114,7 +114,7 @@ private final class CertDownloadServer {
                     return
                 }
                 readySignalled = true
-                let url = URL(string: "http://127.0.0.1:\(port.rawValue)/\(SystemChannelHandler.fileName)")
+                let url = URL(string: "http://127.0.0.1:\(port.rawValue)/\(Self.fileName)")
                 onReady(url)
             case .failed:
                 readySignalled = true
