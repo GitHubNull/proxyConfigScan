@@ -54,8 +54,8 @@ script/burp-plugin-build.sh package      # 产出 target/burp-proxy-qr-plugin-0.
    - **Android < 11**：系统证书安装器直接弹出，确认安装即可。
    - **Android 11+**：系统禁止应用携带证书直装用户 CA；证书已保存到 `Download/BurpSuite-CA.cer`，
      App 跳转安全设置 → 加密与凭据 → 安装证书 → CA 证书 → 选择该文件并确认（系统强制手动确认）。
-   - **iOS**：分享面板 → 存储到「文件」；设置 → 通用 → VPN 与设备管理 安装，
-     再到 设置 → 通用 → 关于本机 → 证书信任设置 完全信任。
+   - **iOS**：App 拉起 Safari 下载证书描述文件，在弹窗点「允许」；
+     设置 → 通用 → VPN 与设备管理 安装，再到 设置 → 通用 → 关于本机 → 证书信任设置 完全信任。
 4. 回 App 点「重新检测」：Android 按保存的 SHA-256 指纹匹配 `AndroidCAStore`，
    显示 subject（如 `CN=PortSwigger CA`）即安装成功；iOS 无法枚举信任库，显示“无法检测”。
 

@@ -9,9 +9,9 @@ import '../system/system_channel.dart';
 import '../util/proxy_uri_validator.dart';
 import 'burp_ca_fetch.dart';
 
-/// CA 卡片阶段。`saved`/`launched`/`shared` 都是“证书已交给系统/文件”的引导态，
+/// CA 卡片阶段。`saved`/`launched` 都是“证书已交给系统/浏览器”的引导态，
 /// 真正是否被信任需用户完成系统 UI 后靠 caStatus 复检。
-enum CaStage { idle, checking, fetching, installing, saved, launched, shared, error }
+enum CaStage { idle, checking, fetching, installing, saved, launched, error }
 
 class CaUiState {
   const CaUiState({
@@ -81,8 +81,7 @@ class CaNotifier extends Notifier<CaUiState> {
     try {
       final status = await SystemChannel.caStatus();
       final keepGuide = state.stage == CaStage.saved ||
-          state.stage == CaStage.launched ||
-          state.stage == CaStage.shared;
+          state.stage == CaStage.launched;
       state = CaUiState(
         stage: status.installed == true || !keepGuide ? CaStage.idle : state.stage,
         status: status,
@@ -122,7 +121,6 @@ class CaNotifier extends Notifier<CaUiState> {
       state = CaUiState(
         stage: switch (result.state) {
           'launched' => CaStage.launched,
-          'shared' => CaStage.shared,
           _ => CaStage.saved,
         },
         status: state.status,

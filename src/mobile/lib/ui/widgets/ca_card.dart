@@ -1,5 +1,4 @@
-import 'dart:io';
-
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -156,23 +155,18 @@ class CaCard extends ConsumerWidget {
         ];
       case CaStage.launched:
         return [
-          const Text('系统安装器已打开，请在弹窗中确认安装。'),
+          Text(
+            defaultTargetPlatform == TargetPlatform.iOS
+                ? '已打开浏览器下载证书：请在 Safari 弹窗点「允许」，然后到 设置 → 通用 → VPN 与设备管理 安装描述文件，'
+                    '再到 设置 → 通用 → 关于本机 → 证书信任设置 开启完全信任。'
+                : '系统安装器已打开，请在弹窗中确认安装。',
+          ),
           Align(
             alignment: Alignment.centerRight,
             child: TextButton(
               onPressed: notifier.refresh,
               child: const Text('重新检测'),
             ),
-          ),
-        ];
-      case CaStage.shared:
-        return const [
-          Text('证书已保存到临时文件，请在分享面板选择「存储到“文件”」。'),
-          SizedBox(height: 4),
-          Text(
-            '然后到 设置 → 通用 → VPN 与设备管理 安装，'
-            '再到 设置 → 通用 → 关于本机 → 证书信任设置 完全信任。',
-            style: TextStyle(fontSize: 13, color: Colors.grey),
           ),
         ];
       case CaStage.error:
@@ -245,7 +239,7 @@ class CaCard extends ConsumerWidget {
         title: const Text('安装 Burp CA'),
         content: Text(
           '将从 ${target.upstream} 获取 CA 证书。\n\n'
-          '${Platform.isAndroid ? 'Android 11 及以上会先保存到「下载」目录，再跳转系统安全设置，由你手动确认安装。' : 'iOS 会将证书保存到文件，请在分享面板选择「存储到“文件”」，再按引导安装并完全信任。'}\n\n'
+          '${defaultTargetPlatform == TargetPlatform.iOS ? 'iOS 将打开浏览器下载证书描述文件，在 Safari 弹窗点「允许」后，按引导到设置中安装并完全信任。' : 'Android 11 及以上会先保存到「下载」目录，再跳转系统安全设置，由你手动确认安装。'}\n\n'
           '只应从你信任的 Burp 代理获取证书。',
         ),
         actions: [

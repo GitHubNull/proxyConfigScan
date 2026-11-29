@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -136,20 +137,37 @@ void main() {
     expect(find.text('重新检测'), findsOneWidget);
   });
 
-  testWidgets('shared 状态显示 iOS 文件安装引导', (tester) async {
+  testWidgets('launched 状态显示 iOS Safari 下载引导', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
     await pumpCard(
       tester,
       ca: const CaUiState(
-        stage: CaStage.shared,
+        stage: CaStage.launched,
         status: CaStatus(supported: true),
-        fileName: 'BurpSuite-CA.cer',
       ),
       lastScan: savedScan,
     );
 
-    expect(find.textContaining('存储到“文件”'), findsOneWidget);
+    expect(find.textContaining('Safari'), findsOneWidget);
     expect(find.textContaining('证书信任设置'), findsOneWidget);
     expect(find.text('无法检测'), findsOneWidget);
+    debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('launched 状态显示 Android 安装器引导', (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    await pumpCard(
+      tester,
+      ca: const CaUiState(
+        stage: CaStage.launched,
+        status: CaStatus(supported: true, installed: false),
+      ),
+      lastScan: savedScan,
+    );
+
+    expect(find.textContaining('系统安装器已打开'), findsOneWidget);
+    expect(find.text('重新检测'), findsOneWidget);
+    debugDefaultTargetPlatformOverride = null;
   });
 
   testWidgets('error 状态显示错误文案与重试', (tester) async {

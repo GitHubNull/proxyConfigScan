@@ -9,7 +9,7 @@
 | 本机无法编译/调试 iOS | 平台限制 | 开发机为 Linux，Xcode 仅 macOS。验证方式：GitHub Actions macOS runner 构建 unsigned IPA 通过（M5 起双工作流绿）+ 代码评审；真机行为待有 Mac 后补验 |
 | iOS 真机运行 | 已验证（越狱真机） | iPhone 7 / iOS 15.8.4（Dopamine rootless + TrollStore）端到端验通（2026-11-28）：扫码 → VPN 启动 → Safari HTTPS 整页经 Burp 抓包，并发 40/40 连接全通。修复历程见 vpn-forwarding-design.md §9.3（DNS 覆盖、桥线程模型、hev 泵阻塞） |
 | 安装需侧载或付费账号 | 平台限制 | 越狱机：AppSync Unified + ideviceinstaller 直装 unsigned IPA（先 `launchctl reboot userspace`），二进制需 ldid 2.1.5+ `-Cadhoc` 假签名带 entitlements，完整路线见 build-run.md；TrollStore 路线同样已验通（ldid 双签 Runner/PacketTunnel 后 trollstorehelper install）。非越狱机：免费 Apple ID 侧载 7 天过期、限 3 个 App，且 **Network Extensions 被 Apple API 层拒绝（4100）**，profile 无 networkextension entitlement，保存 VPN 配置 permission denied——免费侧载装得上但 VPN 功能不可用，需 99 美元/年付费账号。注：2026-10-21 起旧 AltServer 全报 -80045，用 jaakkopalvaila NG 版 |
-| iOS 无法自动安装/枚举 CA | 平台限制 + 引导待修 | App 只能把 Burp CA 存到临时文件并弹分享面板；iOS 无 API 可打开描述文件安装页。实际路径：分享面板存到「文件」→ **在「文件」中打开 .cer** 触发下载描述文件 → 设置 → 通用 → VPN 与设备管理 安装 → 证书信任设置完全信任。App 现有文案漏了“在文件中打开”一步（仅存储不触发安装），且该流程尚未在真机按文案走通（验收机 CA 为此前装入并已信任）——引导文案/流程待修 |
+| iOS 无法自动安装/枚举 CA | 平台限制 | iOS 无 API 编程安装 CA 或打开描述文件安装页，手动步骤不可省。现流程（2026-11-29 改造，替代原"存文件→在文件中打开"路径）：App 内起一次性 127.0.0.1 HTTP 服务并以 x509 MIME 拉起 Safari → Safari 弹「下载配置描述文件」点允许 → 设置 → 通用 → VPN 与设备管理 安装 → 证书信任设置 完全信任。改造后流程待真机按文案走通验证 |
 | App Group UserDefaults 跨进程写不落盘 | 平台限制（已绕过） | TrollStore/侧载签名环境下，扩展与 Runner 共享的 UserDefaults suite 写入不持久（plist mtime 冻结、Runner 恒读旧值，2026-11-28 实证）；状态/统计改为直写 App Group 容器 plist 文件，不依赖 UserDefaults。正常签名环境未验证 |
 
 ## 证书（Burp CA）

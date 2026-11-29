@@ -20,7 +20,7 @@ class CaStatus {
   final String? matchType;
 }
 
-/// 安装动作的原生结果：`launched`（已弹系统安装器）/ `saved` / `shared`。
+/// 安装动作的原生结果：`launched`（Android 已弹系统安装器 / iOS 已打开浏览器下载）/ `saved`。
 class CaInstallResult {
   const CaInstallResult({required this.state, this.fileName});
 
